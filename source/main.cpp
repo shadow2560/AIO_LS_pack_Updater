@@ -28,10 +28,12 @@
 #include "web_launch.h"
 #include "ntp.hpp"
 #include "screenreader/ScreenReader.hpp"
+#include "TextWindow.hpp"
 #include "MemoryDiagnostics.h"
 #include "DebugConfig.h"
 
 extern u32 __nx_applet_exit_mode;
+extern u64 __nx_vi_layer_id;
 const u64 hbmenu_title_id = 0x0104444444441001;
 const u64 app_title_id = 0x0157ba2eaeab0000;
 
@@ -272,8 +274,8 @@ void fullscreen_menu() {
 	consoleUpdate(&logs_console);
 }
 
+/* Ancien chemin d’affichage de l’aide, conservé pour référence et comparaison :
 void help_menu() {
-	fullscreen_menu();
 	int helpPage = 0;
 	bool horizontalStickEngaged = false;
 	auto renderHelpPage = [&]() {
@@ -306,6 +308,8 @@ void help_menu() {
 		} else {
 			printf("%s\n\n", language_vars["lng_help_page_screenreader"].c_str());
 			printf("%s\n\n", language_vars["lng_screenreader_help_title"].c_str());
+			printf("%s\n", language_vars["lng_screenreader_help_zl_minus"].c_str());
+			printf("%s\n", language_vars["lng_screenreader_help_l_minus"].c_str());
 			printf("%s\n", language_vars["lng_screenreader_help_zl_y"].c_str());
 			printf("%s\n", language_vars["lng_screenreader_help_zl_x"].c_str());
 			printf("%s\n", language_vars["lng_screenreader_help_zl_rate"].c_str());
@@ -380,6 +384,11 @@ void help_menu() {
 		}
 		ScreenReader::HandleInput(&pad, kDown);
 		if (ScreenReader::IsVirtualReviewActive()) continue;
+		if (kDown & HidNpadButton_StickR) {
+			ScreenReader::Interrupt();
+			test_secondary_display_layer();
+			ScreenReader::Speak("Retour à l'aide. La console d'origine ne doit pas avoir été redessinée.");
+		}
 		if (kDown & HidNpadButton_B) {
 			ScreenReader::Interrupt();
 			break;
@@ -390,12 +399,132 @@ void help_menu() {
 	set_consoles_default_size();
 }
 
+*/
+
+static bool display_changelog(const char* baseUrl) {
+	if (!baseUrl || !baseUrl[0]) return false;
+	if (isApplet()) {
+		printDisplay(language_vars["lng_error_changelog_display_applet"].c_str());
+		return false;
+	}
+	if (!internet_is_connected()) {
+		printDisplay(language_vars["lng_error_no_internet_connection_for_function"].c_str());
+		return false;
+	}
+
+	const std::string fallbackUrl(baseUrl);
+	std::string localizedUrl = fallbackUrl;
+	const std::string language = get_translation_language();
+	const size_t query = localizedUrl.find_first_of("?#");
+	const size_t pathEnd = query == std::string::npos ? localizedUrl.size() : query;
+	const size_t slash = localizedUrl.rfind('/', pathEnd);
+	const size_t dot = localizedUrl.rfind('.', pathEnd);
+	std::string selectedUrl;
+	if (!language.empty() && dot != std::string::npos && (slash == std::string::npos || dot > slash))
+		localizedUrl.insert(dot, "_" + language);
+	selectedUrl = localizedUrl;
+
+	MemoryStruct_t downloaded = {NULL, 0, 2 * 1024 * 1024};
+	std::vector<char> requestUrl(localizedUrl.begin(), localizedUrl.end());
+	requestUrl.push_back('\0');
+	bool success = downloadInMemory(requestUrl.data(), &downloaded, OFF, false);
+	if (!success && localizedUrl != fallbackUrl) {
+		debug_log_write("Changelog localisé indisponible (%s), tentative du fallback.\n", localizedUrl.c_str());
+		free(downloaded.memory);
+		downloaded.memory = NULL;
+		downloaded.size = 0;
+		selectedUrl = fallbackUrl;
+		requestUrl.assign(fallbackUrl.begin(), fallbackUrl.end());
+		requestUrl.push_back('\0');
+		success = downloadInMemory(requestUrl.data(), &downloaded, OFF, false);
+	}
+	if (!success || !downloaded.memory || downloaded.size == 0) {
+		free(downloaded.memory);
+		debug_log_write("Impossible de télécharger le changelog (%s).\n", fallbackUrl.c_str());
+		printDisplay(language_vars["lng_error_changelog_download"].c_str());
+		return false;
+	}
+
+	std::vector<std::vector<std::string>> documents(1);
+	documents[0].push_back(std::string(downloaded.memory, downloaded.size));
+	free(downloaded.memory);
+	char globalTitle[256];
+	if (!beta_mode) snprintf(globalTitle, sizeof(globalTitle), language_vars["lng_title"].c_str(), APP_TITLE, APP_VERSION, APP_AUTHOR);
+	else snprintf(globalTitle, sizeof(globalTitle), language_vars["lng_title_beta"].c_str(), APP_TITLE, APP_VERSION, APP_AUTHOR);
+	if (debug_enabled && strlen(globalTitle) + 8 < sizeof(globalTitle)) strcat(globalTitle, " - Debug");
+	debug_log_write("Affichage du changelog téléchargé (%s, %d octets).\n", selectedUrl.c_str(), (int)documents[0][0].size());
+	/* Ancienne méthode de consultation via le navigateur système, conservée pour référence :
+	 * web_launch(baseUrl);
+	 * Elle peut être réactivée ici si le retour au WebApplet est souhaité.
+	 */
+	return TextWindow::Show(globalTitle, language_vars["lng_changelog_title"], documents, true);
+}
+
+void help_menu() {
+	char globalTitle[256];
+	if (!beta_mode)
+		snprintf(globalTitle, sizeof(globalTitle), language_vars["lng_title"].c_str(), APP_TITLE, APP_VERSION, APP_AUTHOR);
+	else
+		snprintf(globalTitle, sizeof(globalTitle), language_vars["lng_title_beta"].c_str(), APP_TITLE, APP_VERSION, APP_AUTHOR);
+	if (debug_enabled) {
+		const size_t length = strlen(globalTitle);
+		if (length + 8 < sizeof(globalTitle))
+			strcat(globalTitle, " - Debug");
+	}
+
+	std::vector<std::vector<std::string>> tabs(2);
+	tabs[0].push_back(language_vars["lng_help_page_general"]);
+	tabs[0].push_back(language_vars["lng_move_menu"]);
+	tabs[0].push_back(language_vars["lng_a_menu"]);
+	tabs[0].push_back(language_vars["lng_minus_menu_switch"]);
+	tabs[0].push_back(language_vars["lng_x_menu"]);
+	tabs[0].push_back(language_vars["lng_y_menu"]);
+	tabs[0].push_back(language_vars["lng_ls_menu"]);
+	tabs[0].push_back(language_vars["lng_l_r_menu"]);
+	tabs[0].push_back(language_vars["lng_zl_zr_menu"]);
+	tabs[0].push_back(language_vars["lng_l_zl_menu"]);
+	tabs[0].push_back(language_vars["lng_r_zr_menu"]);
+	tabs[0].push_back(language_vars["lng_l_zr_menu"]);
+	tabs[0].push_back(language_vars["lng_r_zl_menu"]);
+
+	tabs[1].push_back(language_vars["lng_help_page_screenreader"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_title"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_zl_minus"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_l_minus"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_zl_y"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_zl_x"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_zl_rate"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_zl_language"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_zl_reset"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_zr_y"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_zr_b"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_zr_pitch"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_zr_pitch_range"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_r_word_gap"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_r_intonation"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_r_punctuation"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_l_voice_variant"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_l_position"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_l_navigation"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_virtual_title"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_virtual_read_lines"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_virtual_page"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_virtual_console"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_virtual_switch_console"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_virtual_repeat_line"]);
+	tabs[1].push_back(language_vars["lng_screenreader_help_virtual_read_to_end"]);
+
+	TextWindow::Show(globalTitle, language_vars["lng_textwindow_title"], tabs);
+}
+
 int appInit() {
 	appletLockExit();
 	// menu_console = consoleGetDefault();
 	consoleInit(&menu_console);
 	if (isApplet()) {
-		menu_console.bg = 4;
+		// Use an RGB background: this libnx console uses custom-color flags,
+		// so assigning the ANSI palette index 4 directly is not valid.
+		consoleSetBackgroundColorRgb(&menu_console, 0, 0, 255);
 	}
 	/*
 	logs_console.font = menu_console->font;
@@ -938,14 +1067,20 @@ bool ask_question_with_changelog_choice(char *question_text, ...) {
 						} else {
 							debug_log_write("Synchronisation NTP échouée.\n\n");
 						}
-						web_launch(pack_changelog_url);
+						if (display_changelog(pack_changelog_url) && ScreenReader::IsEnabled()) {
+							ScreenReader::ReadConsole(&logs_console, 0, -1,
+								language_vars["lng_screenreader_context_question"], "", false, false);
+						}
 					} else if (beta_mode && strcmp(pack_changelog_url_beta, "") != 0) {
 						if (launch_sync_time()) {
 							debug_log_write("Synchronisation NTP réussite.\n\n");
 						} else {
 							debug_log_write("Synchronisation NTP échouée.\n\n");
 						}
-						web_launch(pack_changelog_url_beta);
+						if (display_changelog(pack_changelog_url_beta) && ScreenReader::IsEnabled()) {
+							ScreenReader::ReadConsole(&logs_console, 0, -1,
+								language_vars["lng_screenreader_context_question"], "", false, false);
+						}
 					} else {
 					debug_log_write("Affichage du changelog impossible car aucune adresse indiquée dans la configuration du homebrew.\n");
 					}
@@ -2624,14 +2759,14 @@ int main(int argc, char **argv) {
 						} else {
 							debug_log_write("Synchronisation NTP échouée.\n");
 						}
-						web_launch(pack_changelog_url);
+						display_changelog(pack_changelog_url);
 					} else if (beta_mode && strcmp(pack_changelog_url_beta, "") != 0) {
 						if (launch_sync_time()) {
 							debug_log_write("Synchronisation NTP réussite.\n");
 						} else {
 							debug_log_write("Synchronisation NTP échouée.\n");
 						}
-						web_launch(pack_changelog_url_beta);
+						display_changelog(pack_changelog_url_beta);
 					} else {
 					debug_log_write("Affichage du changelog impossible car aucune adresse indiquée dans la configuration du homebrew.\n");
 					printDisplay(language_vars["lng_error_changelog_display_no_adress"].c_str());

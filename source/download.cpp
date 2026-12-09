@@ -86,6 +86,7 @@ static size_t WriteMemoryCallback2(void *contents, size_t size, size_t nmemb, vo
 	MemoryStruct_t *mem = (MemoryStruct_t *)userp;
 
 	if (!mem || !contents) return 0;
+	if (mem->max_size && (mem->size > mem->max_size || realsize > mem->max_size - mem->size)) return 0;
 	if (realsize == 0) return 0;
 
 	char *ptr = (char *) realloc(mem->memory, mem->size + realsize + 1);
@@ -346,6 +347,7 @@ bool downloadInMemory(char *url, MemoryStruct_t *chunk, int api, bool display_lo
 
 		chunk->memory = (char *) malloc(1);
 		chunk->size = 0;
+		if (!chunk->memory) { curl_easy_cleanup(curl); curl_global_cleanup(); return false; }
 
 		curl_easy_setopt(curl, CURLOPT_URL, url);
 		curl_easy_setopt(curl, CURLOPT_USERAGENT, API_AGENT);
@@ -367,8 +369,10 @@ bool downloadInMemory(char *url, MemoryStruct_t *chunk, int api, bool display_lo
 		// execute curl, save result
 		CURLcode res = curl_easy_perform(curl);
 
-		// Verify if something has been downloaded
-		if (chunk->size <= 0) {
+		// Verify transport status, HTTP status and downloaded content.
+		long http_status = 0;
+		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_status);
+		if (res != CURLE_OK || http_status < 200 || http_status >= 300 || chunk->size <= 0) {
 			if (display_log) {
 				printf("\033[0;31m");
 				printf(language_vars["lng_dl_file_write_error"].c_str());
@@ -379,10 +383,12 @@ bool downloadInMemory(char *url, MemoryStruct_t *chunk, int api, bool display_lo
 			curl_easy_cleanup(curl);
 			curl_global_cleanup();
 			free(chunk->memory);
+			chunk->memory = NULL;
+			chunk->size = 0;
 			return false;
 		}
 
-		if (res == CURLE_OK) {
+		
 			if (display_log) {
 				printf("\n\n\033[0;32m");
 				printf(language_vars["lng_dl_success"].c_str());
@@ -393,19 +399,6 @@ bool downloadInMemory(char *url, MemoryStruct_t *chunk, int api, bool display_lo
 			curl_easy_cleanup(curl);
 			curl_global_cleanup();
 			return true;
-		} else {
-			if (display_log) {
-				printf("\n\n\033[0;31m");
-				printf(language_vars["lng_dl_dl_error"].c_str());
-				printf("\033[0;37m\n\n");
-				consoleUpdate(&logs_console);
-			}
-			debug_log_write("Erreur de Téléchargement.\n\n");
-			curl_easy_cleanup(curl);
-			curl_global_cleanup();
-			free(chunk->memory);
-			return false;
-		}
 	} else {
 		if (display_log) {
 			printf("\n\n\033[0;31m");

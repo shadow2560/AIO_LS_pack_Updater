@@ -23,6 +23,60 @@ extern PadState pad;
 
 namespace {
 	typedef HomebrewLanguage LanguageChoice;
+	static void speakConsoleDateTime()
+	{
+		u64 timestamp = 0;
+		Result result = timeGetCurrentTime(TimeType_UserSystemClock, &timestamp);
+		if (R_FAILED(result)) {
+			ScreenReader::Speak(language_vars["lng_screenreader_datetime_error"]);
+			return;
+		}
+
+		TimeCalendarTime calendarTime = {};
+		TimeCalendarAdditionalInfo additionalInfo = {};
+		result = timeToCalendarTimeWithMyRule(timestamp, &calendarTime, &additionalInfo);
+		if (R_FAILED(result)) {
+			ScreenReader::Speak(language_vars["lng_screenreader_datetime_error"]);
+			return;
+		}
+
+		char message[160];
+		snprintf(message, sizeof(message), language_vars["lng_screenreader_datetime"].c_str(),
+			calendarTime.day, calendarTime.month, calendarTime.year,
+			calendarTime.hour, calendarTime.minute, calendarTime.second);
+		ScreenReader::Speak(message);
+	}
+
+	static void speakConsoleLocalIpAddress()
+	{
+		Result result = nifmInitialize(NifmServiceType_User);
+		if (R_FAILED(result)) {
+			ScreenReader::Speak(language_vars["lng_screenreader_ip_error"]);
+			return;
+		}
+
+		u32 ipAddress = 0;
+		result = nifmGetCurrentIpAddress(&ipAddress);
+		nifmExit();
+
+		if (R_FAILED(result)) {
+			ScreenReader::Speak(language_vars["lng_screenreader_ip_error"]);
+			return;
+		}
+		if (ipAddress == 0) {
+			ScreenReader::Speak(language_vars["lng_screenreader_ip_unavailable"]);
+			return;
+		}
+
+		char message[128];
+		snprintf(message, sizeof(message), language_vars["lng_screenreader_ip_address"].c_str(),
+			(unsigned)(ipAddress & 0xFF),
+			(unsigned)((ipAddress >> 8) & 0xFF),
+			(unsigned)((ipAddress >> 16) & 0xFF),
+			(unsigned)((ipAddress >> 24) & 0xFF));
+		ScreenReader::Speak(message);
+	}
+
 	static const LanguageChoice* languageChoices = homebrew_languages;
 	static const int languageChoiceCount = (int)homebrew_language_count;
 	static const int defaultRate = 175;
@@ -1222,6 +1276,23 @@ void ScreenReader::RegisterConsole(PrintConsole* console, const std::string& lab
 	reviewConsoles.push_back(entry);
 }
 
+void ScreenReader::UnregisterConsole(PrintConsole* console)
+{
+	if (!console)
+		return;
+	if (virtualReviewConsole == console) {
+		restoreVirtualReviewConsole(console);
+		virtualReviewActive = false;
+		virtualReviewConsole = nullptr;
+	}
+	for (size_t i = 0; i < reviewConsoles.size(); i++) {
+		if (reviewConsoles[i].console == console) {
+			reviewConsoles.erase(reviewConsoles.begin() + i);
+			break;
+		}
+	}
+}
+
 void ScreenReader::ClearRegisteredConsoles()
 {
 	reviewConsoles.clear();
@@ -1305,6 +1376,20 @@ static void speakVirtualReviewLine(PrintConsole* console, int line)
 		return;
 	}
 
+	std::string lineText(textSize + 1, '\0');
+	consoleGetText(console, line, line, &lineText[0], textSize + 1);
+	bool hasVisibleCharacter = false;
+	for (size_t i = 0; i < textSize; i++) {
+		if (!isspace((unsigned char)lineText[i])) {
+			hasVisibleCharacter = true;
+			break;
+		}
+	}
+	if (!hasVisibleCharacter) {
+		ScreenReader::Speak(language_vars["lng_screenreader_empty_line"]);
+		return;
+	}
+
 	ScreenReader::ReadConsole(console, line, line, "", "", false, true);
 }
 
@@ -1350,6 +1435,23 @@ bool ScreenReader::HandleInput(PadState* pad, u64& buttonsDown)
 			buttonsDown = 0;
 			return true;
 		}
+	}
+
+	if (enabled && (buttonsHeld & HidNpadButton_ZL) &&
+		(buttonsDown & HidNpadButton_Minus)) {
+		Interrupt();
+		buttonsDown &= ~(HidNpadButton_ZL | HidNpadButton_Minus);
+		speakConsoleDateTime();
+		return true;
+	}
+
+	if (enabled && (buttonsHeld & HidNpadButton_L) &&
+		!(buttonsHeld & (HidNpadButton_ZL | HidNpadButton_R | HidNpadButton_ZR)) &&
+		(buttonsDown & HidNpadButton_Minus)) {
+		Interrupt();
+		buttonsDown &= ~(HidNpadButton_L | HidNpadButton_Minus);
+		speakConsoleLocalIpAddress();
+		return true;
 	}
 
 	if (enabled && (buttonsHeld & HidNpadButton_ZR) && (buttonsDown & HidNpadButton_Y)) {

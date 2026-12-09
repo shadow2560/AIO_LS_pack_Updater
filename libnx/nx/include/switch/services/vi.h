@@ -108,6 +108,8 @@ Result viGetZOrderCountMax(ViDisplay *display, s32 *z);
 // Layer functions
 
 Result viCreateLayer(const ViDisplay *display, ViLayer *layer);
+/// Creates a stray layer directly through the available VI display service, bypassing Applet managed-layer creation.
+Result viCreateStrayLayer(const ViDisplay *display, ViLayer *layer);
 Result viCreateManagedLayer(const ViDisplay *display, ViLayerFlags layer_flags, u64 aruid, u64 *layer_id);
 Result viSetLayerSize(ViLayer *layer, s32 width, s32 height);
 Result viSetLayerZ(ViLayer *layer, s32 z);

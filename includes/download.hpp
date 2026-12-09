@@ -4,6 +4,7 @@
 typedef struct {
 	char *memory;
 	size_t size;
+	size_t max_size;
 } MemoryStruct_t;
 
 extern MemoryStruct_t file_dl_in_memory;

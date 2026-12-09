@@ -55,7 +55,16 @@ extern translation_map language_vars;
 	{"lng_move_menu", (std::string) "Appuyez sur haut ou bas sur les sticks ou la croix pour vous déplacer dans les menus"}, \
 	{"lng_help_page_general", (std::string) "Aide générale"}, \
 	{"lng_help_page_screenreader", (std::string) "Aide de la revue d'écran"}, \
-	{"lng_help_switch_screens", (std::string) "Flèches gauche et droite ou stick gauche ou droit : changer de page"}, \
+	{"lng_textwindow_title", (std::string) "Aide"}, \
+	{"lng_changelog_title", (std::string) "Journal des modifications"}, \
+	{"lng_error_changelog_download", (std::string) "Impossible de télécharger le journal des modifications."}, \
+	{"lng_help_switch_screens", (std::string) "Gauche / droite : page précédente / suivante"}, \
+	{"lng_textwindow_help_tabs", (std::string) "L / ZL : onglet précédent. R / ZR : onglet suivant."}, \
+	{"lng_textwindow_help_scroll", (std::string) "Haut / bas ou sticks : défiler (maintenir pour accélérer). Gauche / droite : page précédente / suivante. A : lire la page. B : fermer."}, \
+	{"lng_textwindow_empty", (std::string) "Aucun contenu dans cet onglet."}, \
+	{"lng_textwindow_tab_default", (std::string) "Onglet"}, \
+	{"lng_textwindow_position", (std::string) "Ligne %llu sur %llu."}, \
+	{"lng_textwindow_init_error", (std::string) "Impossible d initialiser la fenêtre de texte."}, \
 	{"lng_screenreader_console_menu", (std::string) "Menu principal"}, \
 	{"lng_screenreader_console_logs", (std::string) "Journal des opérations"}, \
 	{"lng_screenreader_context_main_menu", (std::string) "Menu principal"}, \
@@ -82,6 +91,11 @@ extern translation_map language_vars;
 	{"lng_screenreader_console_review_line_lost", (std::string) "La ligne consultée n'est plus disponible. Repositionnement au début du contenu conservé."}, \
 	{"lng_screenreader_reset_done", (std::string) "Paramètres vocaux réinitialisés aux valeurs par défaut."}, \
 	{"lng_screenreader_reset_confirmation", (std::string) "Pour réinitialiser les paramètres vocaux, appuyez à nouveau sur ZL et B dans la seconde."}, \
+	{"lng_screenreader_datetime", (std::string) "Date et heure de la console : %02d/%02d/%04d à %02d heures %02d minutes %02d secondes."}, \
+	{"lng_screenreader_datetime_error", (std::string) "Impossible de récupérer la date et l'heure de la console."}, \
+	{"lng_screenreader_ip_address", (std::string) "Adresse IP locale de la console : %u.%u.%u.%u."}, \
+	{"lng_screenreader_ip_unavailable", (std::string) "Aucune adresse IP locale n'est actuellement attribuée à la console."}, \
+	{"lng_screenreader_ip_error", (std::string) "Impossible de récupérer l'adresse IP locale de la console."}, \
 	{"lng_screenreader_position_of", (std::string) "sur"}, \
 	{"lng_screenreader_position_enabled", (std::string) "Annonce de la position des éléments activée."}, \
 	{"lng_screenreader_position_disabled", (std::string) "Annonce de la position des éléments désactivée."}, \
@@ -128,6 +142,8 @@ extern translation_map language_vars;
 	{"lng_screenreader_sync_success", (std::string) "Heure de la console synchronisée avec internet."}, \
 	{"lng_screenreader_sync_fallback", (std::string) "Synchronisation internet impossible. L'heure locale a été conservée."}, \
 	{"lng_screenreader_help_title", (std::string) "Raccourcis de la revue d'écran :"}, \
+	{"lng_screenreader_help_zl_minus", (std::string) "ZL + Moins : annoncer la date et l'heure de la console"}, \
+	{"lng_screenreader_help_l_minus", (std::string) "L + Moins : annoncer l'adresse IP locale de la console"}, \
 	{"lng_screenreader_help_zl_y", (std::string) "ZL + Y : activer ou désactiver le lecteur d'écran"}, \
 	{"lng_screenreader_help_zl_x", (std::string) "ZL + X : répéter le dernier élément lu"}, \
 	{"lng_screenreader_help_zl_rate", (std::string) "ZL + Haut / Bas : augmenter ou diminuer la vitesse"}, \

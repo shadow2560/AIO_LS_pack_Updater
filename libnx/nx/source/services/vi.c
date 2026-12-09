@@ -408,6 +408,48 @@ _bad_parcel:
     return MAKERESULT(Module_Libnx, LibnxError_BadInput);
 }
 
+Result viCreateStrayLayer(const ViDisplay *display, ViLayer *layer) {
+    if (!display->initialized) {
+        return MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+    }
+
+    alignas(8) u8 native_window_raw[0x100];
+    u64 native_window_size = 0;
+
+    memset(native_window_raw, 0, sizeof(native_window_raw));
+    memset(layer, 0, sizeof(ViLayer));
+    layer->stray_layer = true;
+
+    Result rc = _viCreateStrayLayer(display, __nx_vi_stray_layer_flags, &layer->layer_id, native_window_raw, &native_window_size);
+    if (R_FAILED(rc)) {
+        memset(layer, 0, sizeof(ViLayer));
+        return rc;
+    }
+
+    layer->initialized = true;
+
+    // Parse the parcel and get the binder id.
+    if (native_window_size < sizeof(ParcelHeader) || native_window_size > sizeof(native_window_raw))
+        goto _bad_parcel;
+    ParcelHeader* hdr = (ParcelHeader*)native_window_raw;
+    if (hdr->payload_off > native_window_size)
+        goto _bad_parcel;
+    if (hdr->payload_size > native_window_size - hdr->payload_off)
+        goto _bad_parcel;
+    if (hdr->payload_size < 3 * 4)
+        goto _bad_parcel;
+
+    u32* payload = (u32*)&native_window_raw[hdr->payload_off];
+    layer->igbp_binder_obj_id = payload[2];
+    return 0;
+
+_bad_parcel:
+    rc = viCloseLayer(layer);
+    if (R_FAILED(rc))
+        return rc;
+    return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+}
+
 Result viSetLayerSize(ViLayer *layer, s32 width, s32 height) {
     if (!layer->initialized) {
         return MAKERESULT(Module_Libnx, LibnxError_NotInitialized);

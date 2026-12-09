@@ -17,6 +17,11 @@ NWindow* nwindowGetDefault(void)
     return &g_defaultWin;
 }
 
+ViDisplay* nwindowGetDefaultDisplay(void)
+{
+    return g_viDisplay.initialized ? &g_viDisplay : NULL;
+}
+
 void __nx_win_init(void)
 {
     Result rc;

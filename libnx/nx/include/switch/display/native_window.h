@@ -55,6 +55,10 @@ bool nwindowIsValid(NWindow* nw);
  */
 NWindow* nwindowGetDefault(void);
 
+/// Retrieves the ViDisplay already opened by libnx for the default window.
+/// @return Pointer to the initialized default ViDisplay, or NULL if unavailable.
+ViDisplay* nwindowGetDefaultDisplay(void);
+
 /**
  * @brief Creates a \ref NWindow.
  * @param[out] nw Output \ref NWindow structure.

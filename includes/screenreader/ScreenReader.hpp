@@ -32,6 +32,7 @@ public:
         const std::string& text_to_say_before = "", const std::string& text_to_say_after = "",
         bool waitForSpeech = false, bool includeHistory = false);
     static void RegisterConsole(PrintConsole* console, const std::string& label);
+    static void UnregisterConsole(PrintConsole* console);
     static void ClearRegisteredConsoles();
     static void ToggleVirtualReview();
     static bool IsVirtualReviewActive();
