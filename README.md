@@ -118,6 +118,7 @@ cmake --build build --config Release
 - Thanks [nlohmann](https://github.com/nlohmann) for [this json library](https://github.com/nlohmann/json)
 - Thanks [crc-32](https://github.com/crc-32) for [BrowseNX](https://github.com/crc-32/BrowseNX)
 - Thanks [nedex](https://github.com/nedex) for [QuickNTP](https://github.com/nedex/QuickNTP)
+- Thanks [THZoria](https://github.com/THZoria/) for [NX_Firmware](https://github.com/THZoria/NX_Firmware/) project that I use to download firmware
 - Thanks to Dotmhd for his auto-configuration function suggestion and for the forwarder creation.
 - Thanks for [Espeak-ng](https://github.com/espeak-ng/espeak-ng)
 - Thanks [shadow2560](https://github.com/shadow2560/) for his [pack](https://github.com/shadow2560/switch_AIO_LS_pack)
