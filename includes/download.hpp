@@ -14,6 +14,9 @@ typedef struct {
 	size_t data_size;
 	u_int64_t offset;
 	FILE *out;
+	int write_error;
+	int write_errno;
+	u_int64_t received;
 } ntwrk_struct_t;
 
 #define TEMP_FILE              "/switch/AIO_LS_pack_Updater/temp.zip"

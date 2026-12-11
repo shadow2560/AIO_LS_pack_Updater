@@ -5,6 +5,10 @@
 #include <switch.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <errno.h>
+#include <algorithm>
+#include <string>
+#include <vector>
 
 // #include <iostream>
 // #include <fstream>
@@ -14,6 +18,116 @@
 #include "unzip.hpp"
 #include "hb_translate.hpp"
 #include "screenreader/ScreenReader.hpp"
+
+static bool safe_pack_zip_entry(const char* name, bool& isDirectory) {
+	if (!name || !*name || name[0] == '/') return false;
+	const size_t length = strlen(name);
+	if (length >= FS_MAX_PATH) return false;
+	for (const unsigned char* p = (const unsigned char*)name; *p; ++p) {
+		if (*p < 32 || *p == 127 || *p == '\\' || *p == ':' || *p == '*' || *p == '?' ||
+			*p == '"' || *p == '<' || *p == '>' || *p == '|') return false;
+	}
+	isDirectory = name[length - 1] == '/';
+	const char* segment = name;
+	for (const char* p = name; ; ++p) {
+		if (*p == '/' || *p == '\0') {
+			const size_t segmentLength = (size_t)(p - segment);
+			if (segmentLength == 0 && *p == '/') return false;
+			if ((segmentLength == 1 && segment[0] == '.') ||
+				(segmentLength == 2 && segment[0] == '.' && segment[1] == '.') ||
+				(segmentLength && (segment[segmentLength - 1] == '.' || segment[segmentLength - 1] == ' '))) return false;
+			if (*p == '\0') break;
+			segment = p + 1;
+		}
+	}
+	return true;
+}
+
+struct PackZipPath {
+	std::string path;
+	bool directory;
+};
+
+static bool validate_pack_zip_archive(unzFile archive) {
+	unz_global_info64 globalInfo = {};
+	if (unzGetGlobalInfo64(archive, &globalInfo) != UNZ_OK || !globalInfo.number_entry ||
+		globalInfo.number_entry > 100000 || unzGoToFirstFile(archive) != UNZ_OK) return false;
+	std::vector<PackZipPath> paths;
+	paths.reserve((size_t)globalInfo.number_entry);
+	size_t totalPathBytes = 0;
+	char entryName[FS_MAX_PATH];
+	for (ZPOS64_T i = 0; i < globalInfo.number_entry; ++i) {
+		unz_file_info64 info = {};
+		entryName[0] = '\0';
+		if (unzGetCurrentFileInfo64(archive, &info, entryName, sizeof(entryName), NULL, 0, NULL, 0) != UNZ_OK ||
+			info.size_filename >= sizeof(entryName)) return false;
+		entryName[info.size_filename] = '\0';
+		bool isDirectory = false;
+		if (strlen(entryName) != info.size_filename || (info.flag & (1 | 0x40)) ||
+			!safe_pack_zip_entry(entryName, isDirectory)) return false;
+		const unsigned int unixMode = (unsigned int)(info.external_fa >> 16);
+		const unsigned int fileType = unixMode & S_IFMT;
+		if ((fileType != 0 && fileType != S_IFREG && fileType != S_IFDIR) ||
+			(fileType == S_IFDIR && !isDirectory) || (fileType == S_IFREG && isDirectory) ||
+			(isDirectory && info.uncompressed_size != 0)) return false;
+		totalPathBytes += info.size_filename;
+		if (totalPathBytes > 4 * 1024 * 1024) return false;
+		PackZipPath path;
+		path.path.assign(entryName, info.size_filename);
+		if (isDirectory) path.path.resize(path.path.size() - 1);
+		for (size_t j = 0; j < path.path.size(); ++j) {
+			unsigned char c = (unsigned char)path.path[j];
+			if (c >= 'A' && c <= 'Z') path.path[j] = (char)(c + ('a' - 'A'));
+		}
+		path.directory = isDirectory;
+		paths.push_back(path);
+		if (i + 1 < globalInfo.number_entry && unzGoToNextFile(archive) != UNZ_OK) return false;
+	}
+	std::sort(paths.begin(), paths.end(), [](const PackZipPath& a, const PackZipPath& b) {
+		return a.path < b.path;
+	});
+	for (size_t i = 1; i < paths.size(); ++i) {
+		const std::string& previous = paths[i - 1].path;
+		const std::string& current = paths[i].path;
+		if (previous == current) return false;
+		if (!paths[i - 1].directory && current.size() > previous.size() &&
+			current.compare(0, previous.size(), previous) == 0 && current[previous.size()] == '/')
+			return false;
+	}
+	return unzGoToFirstFile(archive) == UNZ_OK;
+}
+
+static bool make_pack_directories(const char* path) {
+	char buffer[FS_MAX_PATH];
+	const size_t length = path ? strlen(path) : 0;
+	if (!length || length >= sizeof(buffer) || path[0] == '/') return false;
+	memcpy(buffer, path, length + 1);
+	while (length && buffer[strlen(buffer) - 1] == '/') buffer[strlen(buffer) - 1] = '\0';
+	const size_t finalLength = strlen(buffer);
+	for (size_t i = 1; i < finalLength; ++i) {
+		if (buffer[i] == '/') {
+			buffer[i] = '\0';
+			if (mkdir(buffer, 0777) != 0 && errno != EEXIST) return false;
+			struct stat st;
+			if (stat(buffer, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+			buffer[i] = '/';
+		}
+	}
+	if (mkdir(buffer, 0777) != 0 && errno != EEXIST) return false;
+	struct stat st;
+	return stat(buffer, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool make_pack_parent_directories(const char* filePath) {
+	char parent[FS_MAX_PATH];
+	const size_t length = filePath ? strlen(filePath) : 0;
+	if (!length || length >= sizeof(parent)) return false;
+	memcpy(parent, filePath, length + 1);
+	char* slash = strrchr(parent, '/');
+	if (!slash) return true;
+	*slash = '\0';
+	return !*parent || make_pack_directories(parent);
+}
 
 extern PadState pad;
 // #include "json.hpp"
@@ -502,75 +616,152 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 			language_vars["lng_screenreader_extraction_failed"], "");
 		return 1;
 	}
-	unz_global_info gi = {0};
-	if (unzGetGlobalInfo(zfile, &gi) != UNZ_OK) {
+	if (!validate_pack_zip_archive(zfile)) {
+		debug_log_write("Archive du pack refusée : entrée ZIP invalide, chiffrée ou de type non pris en charge.\n");
 		unzClose(zfile);
 		ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_extraction"],
 			language_vars["lng_screenreader_extraction_failed"], "");
 		return 1;
 	}
-	uLong first_subfolder_passed = 0;
-	uLong subfolder_in_zip_length;
-	if (strcmp(subfolder_in_zip, "") != 0 && strcmp(subfolder_in_zip, "/") != 0) {
-		for(int i = 0; subfolder_in_zip[i] != '\0'; i++) {
-			if(subfolder_in_zip[i] == '/') {
-				first_subfolder_passed++;
-			}
-		}
-	if ((subfolder_in_zip[strlen(subfolder_in_zip) - 1]) != '/') {
-		strcat(subfolder_in_zip, "/");
-		first_subfolder_passed++;
+	if (!subfolder_in_zip) {
+		unzClose(zfile);
+		ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_extraction"],
+			language_vars["lng_screenreader_extraction_failed"], "");
+		return 1;
 	}
-	subfolder_in_zip_length = strlen(subfolder_in_zip);
-	} else {
-		strcpy(subfolder_in_zip, "/");
-		subfolder_in_zip_length = 0;
+	char subfolder_prefix[FS_MAX_PATH] = {0};
+	size_t subfolder_in_zip_length = 0;
+	if (strcmp(subfolder_in_zip, "") != 0 && strcmp(subfolder_in_zip, "/") != 0) {
+		const size_t prefixLength = strlen(subfolder_in_zip);
+		if (prefixLength >= sizeof(subfolder_prefix)) {
+			unzClose(zfile);
+			return 1;
+		}
+		memcpy(subfolder_prefix, subfolder_in_zip, prefixLength + 1);
+		if (subfolder_prefix[prefixLength - 1] != '/') {
+			if (prefixLength + 1 >= sizeof(subfolder_prefix)) {
+				unzClose(zfile);
+				return 1;
+			}
+			subfolder_prefix[prefixLength] = '/';
+			subfolder_prefix[prefixLength + 1] = '\0';
+		}
+		bool prefixIsDirectory = false;
+		if (!safe_pack_zip_entry(subfolder_prefix, prefixIsDirectory) || !prefixIsDirectory) {
+			debug_log_write("Préfixe de sous-dossier ZIP invalide : %s.\n", subfolder_prefix);
+			unzClose(zfile);
+			return 1;
+		}
+		subfolder_in_zip_length = strlen(subfolder_prefix);
+	}
+	unz_global_info64 gi = {};
+	if (unzGetGlobalInfo64(zfile, &gi) != UNZ_OK) {
+		unzClose(zfile);
+		return 1;
 	}
 	// debug_log_write("%s\n", subfolder_in_zip);
 	// debug_log_write("%ld\n\n", strlen(subfolder_in_zip));
 	char filename_inzip[FS_MAX_PATH] = {0};
 	// char dirname_on_sd[FS_MAX_PATH] = {0};
 	char filename_on_sd[FS_MAX_PATH] = {0};
-	unz_file_info file_info = {0};
+	unz_file_info64 file_info = {};
 	DIR *dir;
 	FILE *outfile;
 	// void *buf;
 	// void* temp_file;
 	char sha256_in_test[65];
 	char sha256_out_test[65];
-	char *c1;
 	char full_path_on_sd[FS_MAX_PATH+2];
 	FsFileSystem *fs_sd = fsdevGetDeviceFileSystem("sdmc");
-	char* atmo_bootlogo_dir;
-	if (!beta_mode) {
-		atmo_bootlogo_dir = (char*) malloc((strlen(atmo_logo_dir) * sizeof(char)) + (40 * sizeof(char)));
-		strcpy(atmo_bootlogo_dir, "");
-		if ((atmo_logo_dir[strlen(atmo_logo_dir)-1]) != '/') {
-			strcat(strcat(strcat(atmo_bootlogo_dir, "atmosphere/exefs_patches/"), atmo_logo_dir), "/");
-		} else {
-			strcat(strcat(atmo_bootlogo_dir, "atmosphere/exefs_patches/"), atmo_logo_dir);
-		}
+	const char* logoDir = beta_mode ? atmo_logo_dir_beta : atmo_logo_dir;
+	const size_t logoLength = logoDir ? strlen(logoDir) : 0;
+	char* atmo_bootlogo_dir = (char*)malloc(logoLength + sizeof("atmosphere/exefs_patches//"));
+	if (!atmo_bootlogo_dir) {
+		unzClose(zfile);
+		return 1;
+	}
+	if (logoLength) {
+		snprintf(atmo_bootlogo_dir, logoLength + sizeof("atmosphere/exefs_patches//"),
+			"atmosphere/exefs_patches/%s%s", logoDir, logoDir[logoLength - 1] == '/' ? "" : "/");
 	} else {
-		atmo_bootlogo_dir = (char*) malloc((strlen(atmo_logo_dir_beta) * sizeof(char)) + (40 * sizeof(char)));
-		strcpy(atmo_bootlogo_dir, "");
-		if ((atmo_logo_dir_beta[strlen(atmo_logo_dir_beta)-1]) != '/') {
-			strcat(strcat(strcat(atmo_bootlogo_dir, "atmosphere/exefs_patches/"), atmo_logo_dir_beta), "/");
-		} else {
-			strcat(strcat(atmo_bootlogo_dir, "atmosphere/exefs_patches/"), atmo_logo_dir_beta);
-		}
+		atmo_bootlogo_dir[0] = '\0';
 	}
 	short copy_retry=3;
+	unsigned int lastExtractionSpeechPercent = 0;
 
-	for (uLong i = 0; i < gi.number_entry; i++) {
+	for (ZPOS64_T i = 0; i < gi.number_entry; i++) {
 		ScreenReader::PollInput(&pad);
-		unzOpenCurrentFile(zfile);
-		unzGetCurrentFileInfo(zfile, &file_info, filename_inzip, sizeof(filename_inzip), NULL, 0, NULL, 0);
+		if (gi.number_entry) {
+			const unsigned int percent = (unsigned int)(((i + 1) * 100ULL) / gi.number_entry);
+			if (percent >= lastExtractionSpeechPercent + 20 || i + 1 == gi.number_entry) {
+				char progressMessage[128];
+				snprintf(progressMessage, sizeof(progressMessage), language_vars["lng_firmware_extract_progress"].c_str(), percent);
+				ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_extraction"],
+					progressMessage, "");
+				lastExtractionSpeechPercent = percent;
+			}
+		}
+		filename_inzip[0] = '\0';
+		if (unzOpenCurrentFile(zfile) != UNZ_OK ||
+			unzGetCurrentFileInfo64(zfile, &file_info, filename_inzip, sizeof(filename_inzip), NULL, 0, NULL, 0) != UNZ_OK ||
+			file_info.size_filename >= sizeof(filename_inzip)) {
+			debug_log_write("Impossible de lire une entrée de l'archive du pack.\n");
+			unzClose(zfile);
+			free(atmo_bootlogo_dir);
+			return 1;
+		}
+		filename_inzip[file_info.size_filename] = '\0';
+		if (strlen(filename_inzip) != file_info.size_filename) {
+			unzCloseCurrentFile(zfile);
+			unzClose(zfile);
+			free(atmo_bootlogo_dir);
+			return 1;
+		}
+		bool entryIsDirectory = false;
+		if (!safe_pack_zip_entry(filename_inzip, entryIsDirectory)) {
+			debug_log_write("Chemin ZIP invalide pendant l'extraction : %s.\n", filename_inzip);
+			unzCloseCurrentFile(zfile);
+			unzClose(zfile);
+			free(atmo_bootlogo_dir);
+			return 1;
+		}
 		// size_t file_uncompressed_size = file_info.uncompressed_size;
 
 		// debug_log_write("%s\n", filename_inzip);
-		c1 = substr(filename_inzip,subfolder_in_zip_length, strlen(filename_inzip));
-		strcpy(filename_on_sd, c1);
-		free(c1);
+		const size_t archiveNameLength = strlen(filename_inzip);
+		if (subfolder_in_zip_length && (archiveNameLength < subfolder_in_zip_length ||
+			strncmp(filename_inzip, subfolder_prefix, subfolder_in_zip_length) != 0)) {
+			if (unzCloseCurrentFile(zfile) != UNZ_OK || (i + 1 < gi.number_entry && unzGoToNextFile(zfile) != UNZ_OK)) {
+				unzClose(zfile);
+				free(atmo_bootlogo_dir);
+				return 1;
+			}
+			continue;
+		}
+		const char* relativeName = filename_inzip + subfolder_in_zip_length;
+		const size_t relativeLength = archiveNameLength - subfolder_in_zip_length;
+		if (relativeLength >= sizeof(filename_on_sd)) {
+			unzCloseCurrentFile(zfile);
+			unzClose(zfile);
+			free(atmo_bootlogo_dir);
+			return 1;
+		}
+		memcpy(filename_on_sd, relativeName, relativeLength + 1);
+		if (relativeLength == 0) {
+			if (unzCloseCurrentFile(zfile) != UNZ_OK || (i + 1 < gi.number_entry && unzGoToNextFile(zfile) != UNZ_OK)) {
+				unzClose(zfile);
+				free(atmo_bootlogo_dir);
+				return 1;
+			}
+			continue;
+		}
+		if (!safe_pack_zip_entry(filename_on_sd, entryIsDirectory)) {
+			debug_log_write("Chemin relatif ZIP invalide : %s.\n", filename_on_sd);
+			unzCloseCurrentFile(zfile);
+			unzClose(zfile);
+			free(atmo_bootlogo_dir);
+			return 1;
+		}
 		/*
 		uLong l = strlen(filename_on_sd)-1;
 		while(1) {
@@ -605,11 +796,6 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 		*/
 		// debug_log_write("%s\n", filename_on_sd);
 		// debug_log_write("%s\n\n", filename_inzip);
-		if (first_subfolder_passed > i){
-			unzCloseCurrentFile(zfile);
-			unzGoToNextFile(zfile);
-			continue;
-		}
 		if (keep_files) {
 			bool test_if_file_exist = false;
 			/*
@@ -625,9 +811,14 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 			}
 			*/
 			FsDirEntryType test_file_or_dir = (FsDirEntryType) -1;
-			strcpy(full_path_on_sd, "/");
-			strcat(full_path_on_sd, filename_on_sd);
-			fsFsGetEntryType(fs_sd, full_path_on_sd, &test_file_or_dir);
+			const int fullPathLength = snprintf(full_path_on_sd, sizeof(full_path_on_sd), "/%s", filename_on_sd);
+			if (fullPathLength < 0 || (size_t)fullPathLength >= sizeof(full_path_on_sd)) {
+				unzCloseCurrentFile(zfile);
+				unzClose(zfile);
+				free(atmo_bootlogo_dir);
+				return 1;
+			}
+			if (fs_sd) fsFsGetEntryType(fs_sd, full_path_on_sd, &test_file_or_dir);
 			if (test_file_or_dir == 0 || test_file_or_dir == 1) {
 				test_if_file_exist = true;
 			}
@@ -636,55 +827,80 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 				printf("\033[0;35m");
 				printf(language_vars["lng_install_pack_file_skip"].c_str(), filename_on_sd);
 				printf("\033[0;37m\n");
-				unzCloseCurrentFile(zfile);
-				unzGoToNextFile(zfile);
+				if (unzCloseCurrentFile(zfile) != UNZ_OK ||
+					(i + 1 < gi.number_entry && unzGoToNextFile(zfile) != UNZ_OK)) {
+					unzClose(zfile);
+					free(atmo_bootlogo_dir);
+					return 1;
+				}
 				continue;
 			}
 		}
-		if (strcmp(filename_on_sd, "") == 0) {
-			debug_log_write("Problème de copie, ce dossier ou fichier n'a pas de nom et ne doit donc pas être copié.\n");
-			unzCloseCurrentFile(zfile);
-			unzGoToNextFile(zfile);
-			continue;
-		}
 		// check if the string ends with a /, if so, then its a directory.
-		if ((filename_on_sd[strlen(filename_on_sd) - 1]) == '/') {
+		if (entryIsDirectory) {
 			// check if directory exists
 			dir = opendir(filename_on_sd);
 			if (dir) {
 				closedir(dir);
-				if (strcmp(filename_on_sd, atmo_bootlogo_dir) == 0) {
+				if (*atmo_bootlogo_dir && strcmp(filename_on_sd, atmo_bootlogo_dir) == 0) {
 					printf("\033[0;34m");
 					printf(language_vars["lng_install_pack_folder_create"].c_str(), filename_on_sd);
 					printf("\033[0;37m\n");
-					remove_directory(filename_on_sd);
-					mkdir(filename_on_sd, 0777);
+					if (remove_directory(filename_on_sd) != 0 || !make_pack_directories(filename_on_sd)) {
+						unzCloseCurrentFile(zfile);
+						unzClose(zfile);
+						free(atmo_bootlogo_dir);
+						return 1;
+					}
 					debug_log_write("remplacement  du répertoire du bootlogo d'Atmmosphere \"%s\".\n", filename_on_sd);
-					unzCloseCurrentFile(zfile);
-					unzGoToNextFile(zfile);
+					if (unzCloseCurrentFile(zfile) != UNZ_OK ||
+						(i + 1 < gi.number_entry && unzGoToNextFile(zfile) != UNZ_OK)) {
+						unzClose(zfile);
+						free(atmo_bootlogo_dir);
+						return 1;
+					}
 					continue;
 				}
 			} else {
 				outfile = fopen(filename_on_sd, "rb");
 				if (outfile != NULL) {
 					fclose(outfile);
-					remove(filename_on_sd);
+					if (remove(filename_on_sd) != 0) {
+						unzCloseCurrentFile(zfile);
+						unzClose(zfile);
+						free(atmo_bootlogo_dir);
+						return 1;
+					}
 				}
 				printf("\033[0;34m");
 				printf(language_vars["lng_install_pack_folder_create"].c_str(), filename_on_sd);
 				printf("\033[0;37m\n");
-				mkdir(filename_on_sd, 0777);
+				if (!make_pack_directories(filename_on_sd)) {
+					unzCloseCurrentFile(zfile);
+					unzClose(zfile);
+					free(atmo_bootlogo_dir);
+					return 1;
+				}
 				debug_log_write("Création du répertoire \"%s\".\n", filename_on_sd);
 				consoleUpdate(&logs_console);
 			}
-			unzCloseCurrentFile(zfile);
-			unzGoToNextFile(zfile);
+			if (unzCloseCurrentFile(zfile) != UNZ_OK ||
+				(i + 1 < gi.number_entry && unzGoToNextFile(zfile) != UNZ_OK)) {
+				unzClose(zfile);
+				free(atmo_bootlogo_dir);
+				return 1;
+			}
 			continue;
 		} else {
 			dir = opendir(filename_on_sd);
 			if (dir) {
 				closedir(dir);
-				remove_directory(filename_on_sd);
+				if (remove_directory(filename_on_sd) != 0) {
+					unzCloseCurrentFile(zfile);
+					unzClose(zfile);
+					free(atmo_bootlogo_dir);
+					return 1;
+				}
 			}
 			if ((!beta_mode && pack_files_in_zip_sha256_verify_before_copy_param == 1) || (beta_mode && pack_files_in_zip_sha256_verify_before_copy_param_beta == 1)) {
 				memset(sha256_in_test, '\0', sizeof(sha256_in_test));
@@ -692,12 +908,14 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 				outfile = fopen(filename_on_sd, "rb");
 				if (outfile != NULL) {
 					fclose(outfile);
-					// temp_file = malloc(file_info.uncompressed_size + 1);
-					// unzReadCurrentFile(zfile, temp_file, file_info.uncompressed_size);
-					// get_sha256_data(temp_file, file_info.uncompressed_size, sha256_in_test);
-					// free(temp_file);
-					get_sha256_data_for_minizip_opened_file(&zfile, sha256_in_test);
-					get_sha256_file(filename_on_sd, sha256_out_test);
+					if (!get_sha256_data_for_minizip_opened_file(&zfile, sha256_in_test) ||
+						!get_sha256_file(filename_on_sd, sha256_out_test) ||
+						unzCloseCurrentFile(zfile) != UNZ_OK) {
+						debug_log_write("Impossible de vérifier le SHA-256 de l'entrée ZIP %s.\n", filename_on_sd);
+						unzClose(zfile);
+						free(atmo_bootlogo_dir);
+						return 1;
+					}
 					// debug_log_write("%s - %s\n", sha256_in_test, sha256_out_test);
 					if (strcmp(sha256_in_test, sha256_out_test) == 0) {
 						debug_log_write("Le fichier \"%s\" est le même dans le zip et sur la SD, la copie n'est pas nécessaire.\n", filename_on_sd);
@@ -705,31 +923,63 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 						printf(language_vars["lng_install_pack_same_files"].c_str(), filename_on_sd);
 						printf("\033[0;37m\n");
 						consoleUpdate(&logs_console);
-						unzCloseCurrentFile(zfile);
-						unzGoToNextFile(zfile);
+						if (i + 1 < gi.number_entry && unzGoToNextFile(zfile) != UNZ_OK) {
+							unzClose(zfile);
+							free(atmo_bootlogo_dir);
+							return 1;
+						}
 						continue;
 					} else {
-						unzCloseCurrentFile(zfile);
-						unzOpenCurrentFile(zfile);
+						if (unzOpenCurrentFile(zfile) != UNZ_OK) {
+							unzClose(zfile);
+							free(atmo_bootlogo_dir);
+							return 1;
+						}
 					}
 				}
 			}
 		}
 
-		if (strcmp(filename_on_sd, "switch/AIO_LS_pack_Updater/AIO_LS_pack_Updater.nro") == 0 || strcmp(filename_on_sd, "atmosphere/package3") == 0 || strcmp(filename_on_sd, "atmosphere/stratosphere.romfs") == 0){
-			outfile = fopen(strcat(filename_on_sd, ".temp"), "wb");
+		if (!make_pack_parent_directories(filename_on_sd)) {
+			debug_log_write("Impossible de créer les répertoires parents de %s.\n", filename_on_sd);
+			unzCloseCurrentFile(zfile);
+			unzClose(zfile);
+			free(atmo_bootlogo_dir);
+			return 1;
+		}
+		char output_file_path[FS_MAX_PATH];
+		const bool protectedFile = strcmp(filename_on_sd, "switch/AIO_LS_pack_Updater/AIO_LS_pack_Updater.nro") == 0 ||
+			strcmp(filename_on_sd, "atmosphere/package3") == 0 || strcmp(filename_on_sd, "atmosphere/stratosphere.romfs") == 0;
+		const int outputPathLength = protectedFile ?
+			snprintf(output_file_path, sizeof(output_file_path), "%s.temp", filename_on_sd) :
+			snprintf(output_file_path, sizeof(output_file_path), "%s", filename_on_sd);
+		if (outputPathLength < 0 || (size_t)outputPathLength >= sizeof(output_file_path)) {
+			unzCloseCurrentFile(zfile);
+			unzClose(zfile);
+			free(atmo_bootlogo_dir);
+			return 1;
+		}
+		if (protectedFile){
+			outfile = fopen(output_file_path, "wb");
 
 			printf("\033[0;33m");
-			printf(language_vars["lng_install_pack_extract_file_protected"].c_str(), filename_on_sd);
+			printf(language_vars["lng_install_pack_extract_file_protected"].c_str(), output_file_path);
 			printf("\033[0;37m\n");
 			consoleUpdate(&logs_console);
 		} else {
-			outfile = fopen(filename_on_sd, "wb");
+			outfile = fopen(output_file_path, "wb");
 
 			printf("\033[0;36m");
-			printf(language_vars["lng_install_pack_extract_file"].c_str(), filename_on_sd);
+			printf(language_vars["lng_install_pack_extract_file"].c_str(), output_file_path);
 			printf("\033[0;37m\n");
 			consoleUpdate(&logs_console);
+		}
+		if (!outfile) {
+			debug_log_write("Impossible d'ouvrir le fichier de destination %s.\n", filename_on_sd);
+			unzCloseCurrentFile(zfile);
+			unzClose(zfile);
+			free(atmo_bootlogo_dir);
+			return 1;
 		}
 
 		const size_t CHUNK = 512*1024;
@@ -740,32 +990,32 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 			printf(language_vars["lng_install_pack_file_write_error"].c_str(), filename_on_sd);
 			printf("\033[0;37m\n");
 			fclose(outfile);
+			remove(output_file_path);
 			unzCloseCurrentFile(zfile);
 			unzClose(zfile);
+			free(atmo_bootlogo_dir);
 			ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_extraction"],
 				language_vars["lng_screenreader_extraction_failed"], "");
 			return 1;
 		}
-		bool retry_copy = false;
-		int r;
+		bool writeSuccess = true;
+		int r = 0;
 		while ((r = unzReadCurrentFile(zfile, buf, CHUNK)) > 0) {
 			ScreenReader::PollInput(&pad);
 			if ((size_t)r != fwrite(buf, 1, r, outfile)) {
-				// debug_log_write("Erreur durant fwrite pour le fichier %s\n", filename_on_sd);
-				free(buf);
-				fclose(outfile);
-				unzCloseCurrentFile(zfile);
-				retry_copy = true;
+				writeSuccess = false;
+				break;
 			}
 		}
 		if (r < 0) {
 			debug_log_write("Erreur durant unzReadCurrentFile (%d) pour le fichier %s\n", r, filename_on_sd);
-			free(buf);
-			fclose(outfile);
-			unzCloseCurrentFile(zfile);
-			retry_copy = true;
+			writeSuccess = false;
 		}
-		if (retry_copy) {
+		if (writeSuccess && fflush(outfile) != 0) writeSuccess = false;
+		if (fclose(outfile) != 0) writeSuccess = false;
+		free(buf);
+		if (unzCloseCurrentFile(zfile) != UNZ_OK) writeSuccess = false;
+		if (!writeSuccess) {
 			copy_retry--;
 			if (copy_retry > 0) {
 				debug_log_write("Tentative de réécriture du fichier...\n");
@@ -773,63 +1023,61 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 				printf(language_vars["lng_install_pack_file_write__retrying_error"].c_str(), filename_on_sd);
 				printf("\033[0;37m\n");
 				consoleUpdate(&logs_console);
+				// Réessayer la même entrée ZIP : ne pas consommer son index dans la boucle.
+				i = i == 0 ? (ZPOS64_T)-1 : i - 1;
 				continue;
 			}
 			printf("\033[0;31m");
 			printf(language_vars["lng_install_pack_file_write_error"].c_str(), filename_on_sd);
 			printf("\033[0;37m\n");
 			consoleUpdate(&logs_console);
+			remove(output_file_path);
 			unzClose(zfile);
+			free(atmo_bootlogo_dir);
 			ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_extraction"],
 				language_vars["lng_screenreader_extraction_failed"], "");
 			return 1;
 		}
-		/*
-		buf = malloc(WRITEBUFFERSIZE);
-		for (size_t j = unzReadCurrentFile(zfile, buf, WRITEBUFFERSIZE); j > 0; j = unzReadCurrentFile(zfile, buf, WRITEBUFFERSIZE)) {
-			if (j != fwrite(buf, 1, j, outfile)) {
-				debug_log_write("Erreur durant l'ecriture du fichier \"%s\".\n", filename_on_sd);
-				fclose(outfile);
-				unzCloseCurrentFile(zfile);
-				free(buf);
-				copy_retry--;
-				if (copy_retry > 0) {
-					debug_log_write("Tentative de réécriture du fichier...\n");
-					printf("\033[0;31m");
-					printf(language_vars["lng_install_pack_file_write__retrying_error"].c_str(), filename_on_sd);
-					printf("\033[0;37m\n");
-					consoleUpdate(&logs_console);
-					continue;
-				}
-				printf("\033[0;31m");
-				printf(language_vars["lng_install_pack_file_write_error"].c_str(), filename_on_sd);
-				printf("\033[0;37m\n");
-				consoleUpdate(&logs_console);
-				unzClose(zfile);
-				ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_extraction"],
-					language_vars["lng_screenreader_extraction_failed"], "");
-				return 1;
-			}
-		}
-		*/
 
-		fclose(outfile);
-		free(buf);
 		if ((!beta_mode && pack_files_in_zip_sha256_verify_before_copy_param == 1) || (beta_mode && pack_files_in_zip_sha256_verify_before_copy_param_beta == 1)) {
 			memset(sha256_out_test, '\0', sizeof(sha256_out_test));
-			get_sha256_file(filename_on_sd, sha256_out_test);
+			if (!get_sha256_file(output_file_path, sha256_out_test)) {
+				debug_log_write("Impossible de relire le fichier extrait pour vérifier son SHA-256 : %s.\n", output_file_path);
+				remove(output_file_path);
+				unzClose(zfile);
+				free(atmo_bootlogo_dir);
+				return 1;
+			}
 			if (strcmp(sha256_in_test, "") == 0) {
-				unzCloseCurrentFile(zfile);
-				unzOpenCurrentFile(zfile);
+				if (unzOpenCurrentFile(zfile) != UNZ_OK) {
+					debug_log_write("Impossible de réouvrir l'entrée ZIP pour vérifier son SHA-256 : %s.\n", filename_on_sd);
+					remove(output_file_path);
+					unzClose(zfile);
+					free(atmo_bootlogo_dir);
+					return 1;
+				}
 				// temp_file = malloc(file_info.uncompressed_size + 1);
 				// unzReadCurrentFile(zfile, temp_file, file_info.uncompressed_size);
 				// get_sha256_data(temp_file, file_info.uncompressed_size, sha256_in_test);
 				// free(temp_file);
-				get_sha256_data_for_minizip_opened_file(&zfile, sha256_in_test);
+				if (!get_sha256_data_for_minizip_opened_file(&zfile, sha256_in_test)) {
+					debug_log_write("Erreur de lecture ZIP pendant le calcul du SHA-256 : %s.\n", filename_on_sd);
+					remove(output_file_path);
+					unzCloseCurrentFile(zfile);
+					unzClose(zfile);
+					free(atmo_bootlogo_dir);
+					return 1;
+				}
+				if (unzCloseCurrentFile(zfile) != UNZ_OK) {
+					debug_log_write("Erreur CRC pendant la vérification SHA-256 de %s.\n", filename_on_sd);
+					remove(output_file_path);
+					unzClose(zfile);
+					free(atmo_bootlogo_dir);
+					return 1;
+				}
 			}
 			if (strcmp(sha256_in_test, sha256_out_test) != 0) {
 				debug_log_write("Erreur durant l'écriture du fichier \"%s\", erreur de vérification du SHA256 après copie.\n", filename_on_sd);
-				unzCloseCurrentFile(zfile);
 				copy_retry--;
 				if (copy_retry > 0) {
 					debug_log_write("Tentative de réécriture du fichier...\n");
@@ -837,26 +1085,38 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 					printf(language_vars["lng_install_pack_file_write__retrying_error"].c_str(), filename_on_sd);
 					printf("\033[0;37m\n");
 					consoleUpdate(&logs_console);
+					i = i == 0 ? (ZPOS64_T)-1 : i - 1;
 					continue;
 				}
 				printf("\033[0;31m");
 				printf(language_vars["lng_install_pack_file_write_error"].c_str(), filename_on_sd);
 				printf("\033[0;37m\n");
 				consoleUpdate(&logs_console);
+				remove(output_file_path);
 				unzClose(zfile);
+				free(atmo_bootlogo_dir);
 				ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_extraction"],
 					language_vars["lng_screenreader_extraction_failed"], "");
 				return 1;
 			}
 		}
-		unzCloseCurrentFile(zfile);
-		unzGoToNextFile(zfile);
+		if (i + 1 < gi.number_entry && unzGoToNextFile(zfile) != UNZ_OK) {
+			debug_log_write("Erreur de progression dans l'archive ZIP après %s.\n", filename_on_sd);
+			unzClose(zfile);
+			free(atmo_bootlogo_dir);
+			return 1;
+		}
 		debug_log_write("Ecriture du fichier \"%s\" OK.\n", filename_on_sd);
 		copy_retry = 3;
 	}
 
-	unzClose(zfile);
-	free((char*) atmo_bootlogo_dir);
+	if (unzClose(zfile) != UNZ_OK) {
+		free(atmo_bootlogo_dir);
+		ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_extraction"],
+			language_vars["lng_screenreader_extraction_failed"], "");
+		return 1;
+	}
+	free(atmo_bootlogo_dir);
 	ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_extraction"],
 		language_vars["lng_screenreader_extraction_finished"], "");
 	return 0;

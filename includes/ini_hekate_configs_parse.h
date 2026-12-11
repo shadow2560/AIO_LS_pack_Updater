@@ -1,6 +1,9 @@
 #ifndef _INI_HEKATE_CONFIGS_PARSE_H_
 #define _INI_HEKATE_CONFIGS_PARSE_H_
 
+#include <stdbool.h>
+#include <stddef.h>
+
 /* Make this header file easier to include in C++ code */
 #ifdef __cplusplus
 extern "C" {
@@ -32,7 +35,8 @@ typedef struct {
 	char end;
 } Commentary;
 
-void parseIniFile(const char* filename, IniData* iniData, bool  is_main_config);
+bool parseIniFile(const char* filename, IniData* iniData, bool is_main_config);
+bool parseIniBuffer(const char* buffer, size_t bufferSize, const char* sourceName, IniData* iniData, bool is_main_config);
 void removeSection(IniData* iniData, size_t sectionIndex);
 void removeKeyInSection(IniData* iniData, size_t sectionIndex, size_t keyIndex);
 void freeIniData(IniData* iniData);

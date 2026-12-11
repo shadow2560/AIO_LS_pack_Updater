@@ -7,6 +7,7 @@
 class TextWindow {
 public:
 	static bool Show(const std::string& title, const std::string& windowTitle, const std::vector<std::vector<std::string>>& tabs, bool parseHtml = false);
+	static int Select(const std::string& title, const std::string& windowTitle, const std::vector<std::string>& choices);
 };
 
 #endif

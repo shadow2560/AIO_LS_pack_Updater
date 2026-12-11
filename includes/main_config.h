@@ -23,6 +23,7 @@ typedef struct{
 	const char* app_sha256;
 	const char* app_version;
 	const char *firmware_path;
+	const char *firmware_list_url;
 	const char *atmo_logo_dir;
 	const char *hekate_nologo_file_path;
 	int pack_files_in_zip_sha256_verify_before_copy;

@@ -29,3 +29,4 @@ build_cmake*
 /libnx/*.bz2
 /libnx/.before_build
 *.bak
+/tools/*

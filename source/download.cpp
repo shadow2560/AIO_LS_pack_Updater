@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <math.h>
+#include <errno.h>
 #include <dirent.h>
 #include <curl/curl.h>
 #include <switch.h>
@@ -29,38 +30,45 @@ bool dl_speed_displayed = false;
 float dl_speed = 0;
 double dlold;
 static int last_announced_download_milestone = 0;
+static int memory_download_error = 0;
 
 static size_t WriteMemoryCallback(void *contents, size_t size, size_t nmemb, void *userp) {
     ntwrk_struct_t *s = (ntwrk_struct_t *)userp;
-    const size_t realsize = size * nmemb;
-
-    if (!s || !s->out || !s->data || s->data_size == 0) {
+    if (!s || !s->out || !s->data || !contents || s->data_size == 0 || (size && nmemb > SIZE_MAX / size))
         return 0;
-    }
 
-    // Si le bloc entrant est plus gros que le buffer, on flush d'abord ce qu'on a,
-    // puis on écrit directement le contenu dans le fichier.
-    if (realsize >= s->data_size) {
-        if (s->offset) {
-            fwrite(s->data, 1, s->offset, s->out);
-            s->offset = 0;
+    const size_t realsize = size * nmemb;
+    if (!realsize) return 0;
+
+    // Flush buffered data before bypassing the buffer or when it becomes full.
+    if (s->offset && (realsize >= s->data_size || realsize > s->data_size - s->offset)) {
+        errno = 0;
+        if (fwrite(s->data, 1, s->offset, s->out) != s->offset) {
+            s->write_error = 1;
+            s->write_errno = errno;
+            return 0;
         }
-        fwrite(contents, 1, realsize, s->out);
-        return realsize;
-    }
-
-    // Si ça ne rentre pas, flush
-    if (s->offset + realsize > s->data_size) {
-        fwrite(s->data, 1, s->offset, s->out);
         s->offset = 0;
     }
 
+    if (realsize >= s->data_size) {
+        errno = 0;
+        if (fwrite(contents, 1, realsize, s->out) != realsize) {
+            s->write_error = 1;
+            s->write_errno = errno;
+            return 0;
+        }
+        s->received += realsize;
+        return realsize;
+    }
+
+    if (realsize > s->data_size - s->offset)
+        return 0;
+
     memcpy(s->data + s->offset, contents, realsize);
     s->offset += realsize;
-
-    // si tu tiens au \0, assure-toi d'avoir alloué data_size+1
     s->data[s->offset] = 0;
-
+    s->received += realsize;
     return realsize;
 }
 
@@ -82,17 +90,26 @@ static size_t WriteMemoryCallback(void *contents, size_t size, size_t num_files,
 */
 
 static size_t WriteMemoryCallback2(void *contents, size_t size, size_t nmemb, void *userp) {
-	size_t realsize = size * nmemb;
 	MemoryStruct_t *mem = (MemoryStruct_t *)userp;
 
-	if (!mem || !contents) return 0;
-	if (mem->max_size && (mem->size > mem->max_size || realsize > mem->max_size - mem->size)) return 0;
+	if (!mem || !contents || (size && nmemb > SIZE_MAX / size)) return 0;
+	size_t realsize = size * nmemb;
+	if (mem->max_size && (mem->size > mem->max_size || realsize > mem->max_size - mem->size)) {
+		memory_download_error = 1;
+		debug_log_write("Téléchargement en mémoire : limite dépassée (taille actuelle=%llu, bloc demandé=%llu, limite=%llu).\n",
+			(unsigned long long)mem->size, (unsigned long long)realsize,
+			(unsigned long long)mem->max_size);
+		return 0;
+	}
 	if (realsize == 0) return 0;
 
 	char *ptr = (char *) realloc(mem->memory, mem->size + realsize + 1);
 	if(!ptr) {
 		/* out of memory! */
-		debug_log_write("Pas assez de mémoire.\n");
+		memory_download_error = 2;
+		debug_log_write("Téléchargement en mémoire : allocation impossible (taille actuelle=%llu, bloc demandé=%llu, limite=%llu).\n",
+			(unsigned long long)mem->size, (unsigned long long)realsize,
+			(unsigned long long)mem->max_size);
 		return 0;
 	}
 
@@ -197,9 +214,19 @@ bool downloadFile(const char *url, const char *output, int api, bool display_log
 	first = true;
 	dl_speed_displayed = false;
 	dl_speed = 0;
-	curl_global_init(CURL_GLOBAL_DEFAULT);
+	CURLcode globalResult = curl_global_init(CURL_GLOBAL_DEFAULT);
+	if (globalResult != CURLE_OK) {
+		debug_log_write("downloadFile: curl_global_init a échoué: %d (%s).\n",
+			(int)globalResult, curl_easy_strerror(globalResult));
+		if (display_log) {
+			printf("\033[0;31m%s\033[0;37m\n", language_vars["lng_dl_curl_init_error"].c_str());
+			consoleUpdate(&logs_console);
+		}
+		return false;
+	}
 	CURL *curl = curl_easy_init();
 	if (curl) {
+		errno = 0;
 		FILE *fp = fopen(output, "wb");
 		if (fp) {
 			if (display_log) {
@@ -210,8 +237,24 @@ bool downloadFile(const char *url, const char *output, int api, bool display_log
 			chunk.data = (u_int8_t*) malloc(_1MO + 1);
 			chunk.data_size = _1MO;
 			chunk.out = fp;
+			if (!chunk.data) {
+				curl_easy_cleanup(curl);
+				curl_global_cleanup();
+				fclose(fp);
+				remove(output);
+				debug_log_write("downloadFile: allocation du tampon impossible (taille=%u).\n", (unsigned)(_1MO + 1));
+				if (display_log) {
+					printf("\033[0;31m%s\033[0;37m\n", language_vars["lng_dl_memory_error"].c_str());
+					consoleUpdate(&logs_console);
+					ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_download"],
+						language_vars["lng_dl_memory_error"], "");
+				}
+				return false;
+			}
+			char curlError[CURL_ERROR_SIZE] = {0};
 
 			curl_easy_setopt(curl, CURLOPT_URL, url);
+			curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curlError);
 			curl_easy_setopt(curl, CURLOPT_USERAGENT, API_AGENT);
 			curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 			curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
@@ -231,34 +274,48 @@ bool downloadFile(const char *url, const char *output, int api, bool display_log
 
 			// execute curl, save result
 			CURLcode res = curl_easy_perform(curl);
+			long http_status = 0;
+			curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_status);
 
-			// write from mem to file
+			// Flush the remaining buffered bytes and check every disk write.
+			bool fileWriteOk = !chunk.write_error;
 			if (chunk.offset) {
-				if (chunk.offset != fwrite(chunk.data, 1, chunk.offset, fp)) {
-					if (display_log) {
-						printf("\033[0;31m");
-						printf(language_vars["lng_dl_file_write_error"].c_str());
-						printf("\033[0;37m\n");
-						consoleUpdate(&logs_console);
-						debug_log_write("Erreur durant l'écriture du fichier.\n\n");
-						ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_download"],
-							language_vars["lng_dl_file_write_error"], "");
-					}
-					curl_easy_cleanup(curl);
-					curl_global_cleanup();
-					free(chunk.data);
-					fclose(chunk.out);
-					fclose(fp);
-					return false;
+				errno = 0;
+				if (fwrite(chunk.data, 1, chunk.offset, fp) != chunk.offset) {
+					fileWriteOk = false;
+					chunk.write_error = 1;
+					chunk.write_errno = errno;
 				}
 			}
-
+			errno = 0;
+			if (fflush(fp) != 0) {
+				fileWriteOk = false;
+				if (!chunk.write_error) { chunk.write_error = 1; chunk.write_errno = errno; }
+			}
+			errno = 0;
+			if (fclose(fp) != 0) {
+				fileWriteOk = false;
+				if (!chunk.write_error) { chunk.write_error = 1; chunk.write_errno = errno; }
+			}
 			curl_easy_cleanup(curl);
 			curl_global_cleanup();
 			free(chunk.data);
-			fclose(chunk.out);
-			fclose(fp);
-			if (res == CURLE_OK) {
+			if (!fileWriteOk) {
+				remove(output);
+				if (display_log) {
+					printf("\033[0;31m");
+					printf(language_vars[chunk.write_errno == ENOSPC ? "lng_dl_disk_full_error" : "lng_dl_file_write_error"].c_str());
+					printf("\033[0;37m\n");
+					consoleUpdate(&logs_console);
+					ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_download"],
+						language_vars[chunk.write_errno == ENOSPC ? "lng_dl_disk_full_error" : "lng_dl_file_write_error"], "");
+				}
+				debug_log_write("downloadFile: erreur écriture/flush/fermeture (errno=%d: %s), curl=%d (%s), HTTP=%ld, octets reçus=%llu.\n",
+					chunk.write_errno, strerror(chunk.write_errno), (int)res, curl_easy_strerror(res),
+					http_status, (unsigned long long)chunk.received);
+				return false;
+			}
+			if (res == CURLE_OK && http_status >= 200 && http_status < 300 && chunk.received > 0) {
 				if (display_log) {
 					printf("\n\n\033[0;32m");
 					printf(language_vars["lng_dl_success"].c_str());
@@ -270,29 +327,36 @@ bool downloadFile(const char *url, const char *output, int api, bool display_log
 				debug_log_write("Téléchargement OK.\n\n");
 				return true;
 			} else {
+				remove(output);
 				if (display_log) {
 					printf("\n\n\033[0;31m");
-					printf(language_vars["lng_dl_dl_error"].c_str());
+					const char *errorKey = http_status >= 400 ? "lng_dl_http_error" :
+						(chunk.received == 0 && res == CURLE_OK ? "lng_dl_empty_error" : "lng_dl_dl_error");
+					printf(language_vars[errorKey].c_str());
 					printf("\033[0;37m\n\n");
 					consoleUpdate(&logs_console);
 					ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_download"],
-						language_vars["lng_dl_dl_error"], "");
+						language_vars[errorKey], "");
 				}
-				debug_log_write("Erreur de Téléchargement.\n\n");
+				debug_log_write("downloadFile: échec transfert curl=%d (%s), HTTP=%ld, détail=%s.\n\n",
+					(int)res, curl_easy_strerror(res), http_status, curlError[0] ? curlError : "aucun");
 				return false;
 			}
 		} else {
+			int openError = errno;
 			curl_easy_cleanup(curl);
 			if (display_log) {
 				printf("\n\n\033[0;31m");
-				printf(language_vars["lng_dl_open_temp_file_error"].c_str());
+				const char *errorKey = openError == ENOSPC ? "lng_dl_disk_full_error" : "lng_dl_open_temp_file_error";
+				printf(language_vars[errorKey].c_str());
 				printf("\033[0;37m\n\n");
 				consoleUpdate(&logs_console);
 				ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_download"],
-					language_vars["lng_dl_open_temp_file_error"], "");
+					language_vars[errorKey], "");
 			}
 			curl_global_cleanup();
-			debug_log_write("Erreur d'ouverture du fichier temporaire.\n\n");
+			debug_log_write("downloadFile: ouverture impossible de '%s' (errno=%d: %s).\n\n",
+				output, openError, strerror(openError));
 			return false;
 		}
 	} else {
@@ -304,7 +368,6 @@ bool downloadFile(const char *url, const char *output, int api, bool display_log
 			ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_download"],
 				language_vars["lng_dl_curl_init_error"], "");
 		}
-		curl_easy_cleanup(curl);
 		curl_global_cleanup();
 		debug_log_write("Erreur d'initialisation de Curl.\n\n");
 		return false;
@@ -318,6 +381,7 @@ bool downloadFile(const char *url, const char *output, int api, bool display_log
 
 bool downloadInMemory(char *url, MemoryStruct_t *chunk, int api, bool display_log) {
 	last_announced_download_milestone = 0;
+	memory_download_error = 0;
 	if (display_log) {
 		printf("\n\033[0;32m");
 		printf(language_vars["lng_dl_begin"].c_str(), url);
@@ -347,9 +411,24 @@ bool downloadInMemory(char *url, MemoryStruct_t *chunk, int api, bool display_lo
 
 		chunk->memory = (char *) malloc(1);
 		chunk->size = 0;
-		if (!chunk->memory) { curl_easy_cleanup(curl); curl_global_cleanup(); return false; }
+		if (!chunk->memory) {
+			memory_download_error = 2;
+			debug_log_write("Téléchargement en mémoire : allocation initiale impossible (limite=%llu).\n",
+				(unsigned long long)chunk->max_size);
+			if (display_log) {
+				printf("\033[0;31m%s\033[0;37m\n", language_vars["lng_dl_memory_error"].c_str());
+				consoleUpdate(&logs_console);
+				ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_download"],
+					language_vars["lng_dl_memory_error"], "");
+			}
+			curl_easy_cleanup(curl);
+			curl_global_cleanup();
+			return false;
+		}
+		char curlError[CURL_ERROR_SIZE] = {0};
 
 		curl_easy_setopt(curl, CURLOPT_URL, url);
+		curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curlError);
 		curl_easy_setopt(curl, CURLOPT_USERAGENT, API_AGENT);
 		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
@@ -375,11 +454,22 @@ bool downloadInMemory(char *url, MemoryStruct_t *chunk, int api, bool display_lo
 		if (res != CURLE_OK || http_status < 200 || http_status >= 300 || chunk->size <= 0) {
 			if (display_log) {
 				printf("\033[0;31m");
-				printf(language_vars["lng_dl_file_write_error"].c_str());
+				const char *errorKey = memory_download_error == 1 ? "lng_dl_memory_limit_error" :
+					(memory_download_error == 2 ? "lng_dl_memory_error" :
+					(http_status >= 400 ? "lng_dl_http_error" :
+					(chunk->size == 0 && res == CURLE_OK ? "lng_dl_empty_error" : "lng_dl_dl_error")));
+				printf(language_vars[errorKey].c_str());
 				printf("\033[0;37m\n");
 				consoleUpdate(&logs_console);
+				ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_download"],
+					language_vars[errorKey], "");
 			}
-			debug_log_write("Erreur durant l'écriture du fichier ou durant le téléchargement.\n\n");
+			debug_log_write("Échec downloadInMemory: curl=%d (%s), HTTP=%ld, taille reçue=%llu, limite=%llu, cause mémoire=%d.\n",
+				(int)res, curl_easy_strerror(res), http_status,
+				(unsigned long long)chunk->size,
+				(unsigned long long)chunk->max_size, memory_download_error);
+			if (curlError[0])
+				debug_log_write("Détail libcurl: %s\n", curlError);
 			curl_easy_cleanup(curl);
 			curl_global_cleanup();
 			free(chunk->memory);

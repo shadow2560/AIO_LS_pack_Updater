@@ -53,16 +53,16 @@ ssize_t getline(char **restrict lineptr, size_t *restrict n,
 
 ssize_t getdelim(char **restrict lineptr, size_t *restrict n, int delimiter,
                  FILE *restrict stream) {
+  if (lineptr == NULL || n == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+
 #if defined(IS_POSIX)
   flockfile(stream);
 #elif defined(_WIN32)
   _lock_file(stream);
 #endif
-
-  if (lineptr == NULL || stream == NULL || n == NULL) {
-    errno = EINVAL;
-    return -1;
-  }
 
 #if defined(IS_POSIX)
   int c = getc_unlocked(stream);
@@ -73,12 +73,23 @@ ssize_t getdelim(char **restrict lineptr, size_t *restrict n, int delimiter,
 #endif
 
   if (c == EOF) {
+#if defined(IS_POSIX)
+    funlockfile(stream);
+#elif defined(_WIN32)
+    _unlock_file(stream);
+#endif
     return -1;
   }
 
   if (*lineptr == NULL) {
     *lineptr = malloc(INITIAL_BUFFSZ);
     if (*lineptr == NULL) {
+      errno = ENOMEM;
+#if defined(IS_POSIX)
+      funlockfile(stream);
+#elif defined(_WIN32)
+      _unlock_file(stream);
+#endif
       return -1;
     }
     *n = INITIAL_BUFFSZ;
@@ -91,8 +102,23 @@ ssize_t getdelim(char **restrict lineptr, size_t *restrict n, int delimiter,
       if (new_size < INITIAL_BUFFSZ) {
         new_size = INITIAL_BUFFSZ;
       }
+      if (new_size <= *n) {
+        errno = ENOMEM;
+#if defined(IS_POSIX)
+        funlockfile(stream);
+#elif defined(_WIN32)
+        _unlock_file(stream);
+#endif
+        return -1;
+      }
       char *new_ptr = realloc(*lineptr, new_size);
       if (new_ptr == NULL) {
+        errno = ENOMEM;
+#if defined(IS_POSIX)
+        funlockfile(stream);
+#elif defined(_WIN32)
+        _unlock_file(stream);
+#endif
         return -1;
       }
       *n = new_size;
@@ -120,7 +146,7 @@ ssize_t getdelim(char **restrict lineptr, size_t *restrict n, int delimiter,
 #endif
 
   (*lineptr)[pos] = '\0';
-  return pos;
+  return (ssize_t)pos;
 }
 
 ssize_t getline(char **restrict lineptr, size_t *restrict n,

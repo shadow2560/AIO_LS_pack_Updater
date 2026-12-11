@@ -61,6 +61,20 @@ extern translation_map language_vars;
 	{"lng_help_switch_screens", (std::string) "Gauche / droite : page précédente / suivante"}, \
 	{"lng_textwindow_help_tabs", (std::string) "L / ZL : onglet précédent. R / ZR : onglet suivant."}, \
 	{"lng_textwindow_help_scroll", (std::string) "Haut / bas ou sticks : défiler (maintenir pour accélérer). Gauche / droite : page précédente / suivante. A : lire la page. B : fermer."}, \
+	{"lng_firmware_selector_help", (std::string) "Haut / bas ou sticks : choisir. Gauche / droite : page précédente / suivante. A : valider. B : firmware du pack."}, \
+	{"lng_firmware_use_pack", (std::string) "Installer le firmware fourni avec le pack"}, \
+	{"lng_firmware_selector_title", (std::string) "Sélection du firmware"}, \
+	{"lng_firmware_selector_window_title", (std::string) "Choisir un firmware"}, \
+	{"lng_ask_firmware_external_source", (std::string) "Souhaitez-vous télécharger un firmware externe plutôt que d'utiliser celui fourni avec le pack ?"}, \
+	{"lng_firmware_recap_external", (std::string) "Firmware externe sélectionné : %s"}, \
+	{"lng_firmware_download_extract_error", (std::string) "Impossible de télécharger, vérifier ou extraire le firmware sélectionné. L'installation est annulée."}, \
+	{"lng_firmware_catalog_error", (std::string) "Impossible de récupérer ou d'analyser la liste des firmwares externes. L'installation est annulée."}, \
+	{"lng_firmware_sha256_progress", (std::string) "Calcul du SHA-256 : %u%%"}, \
+	{"lng_firmware_sha256_finished", (std::string) "Vérification du SHA-256 terminée."}, \
+	{"lng_firmware_extract_started", (std::string) "Début de l'extraction du firmware."}, \
+	{"lng_firmware_extract_progress", (std::string) "Progression de l'extraction : %u%%"}, \
+	{"lng_firmware_sha256_file", (std::string) "Vérification SHA-256 du fichier extrait : %s"}, \
+	{"lng_firmware_extract_finished", (std::string) "Extraction du firmware terminée."}, \
 	{"lng_textwindow_empty", (std::string) "Aucun contenu dans cet onglet."}, \
 	{"lng_textwindow_tab_default", (std::string) "Onglet"}, \
 	{"lng_textwindow_position", (std::string) "Ligne %llu sur %llu."}, \
@@ -406,12 +420,17 @@ extern translation_map language_vars;
 	{"lng_dl_progress_with_bar_1", (std::string) "Téléchargement: %.2fMO sur %.2fMO"}, \
 	{"lng_dl_begin", (std::string) "Téléchargement de\n%s\nVeuillez patienter..."}, \
 	{"lng_dl_directory_begin", (std::string) "Téléchargement du contenu du dossier %s..."}, \
-	{"lng_dl_file_write_error", (std::string) "Erreur d'écriture du fichier téléchargé, vérifiez l'espace libre sur la SD."}, \
+	{"lng_dl_file_write_error", (std::string) "Ecriture impossible du fichier sur le support de destination."}, \
 	{"lng_dl_success", (std::string) "Téléchargement terminé."}, \
-	{"lng_dl_dl_error", (std::string) "Erreur Durant le téléchargement, vérifiez votre connexion internet ainsi que l'espace restant sur votre SD puis tentez de relancer le téléchargement."}, \
-	{"lng_dl_open_temp_file_error", (std::string) "Erreur d'ouverture du fichier temporaire, tentez de relancer le téléchargement."}, \
+	{"lng_dl_dl_error", (std::string) "Le transfert a echoue. Verifiez la connexion Internet et l adresse du fichier puis reessayez."}, \
+	{"lng_dl_open_temp_file_error", (std::string) "Creation ou ouverture impossible du fichier de destination pour ecriture."}, \
 	{"lng_dl_curl_init_error", (std::string) "Erreur, l'initialisation de curl a echouée, tentez de relancer le téléchargement."}, \
 	\
+	{"lng_dl_disk_full_error", (std::string) "Espace insuffisant sur le support de destination pour enregistrer le fichier telecharge."}, \
+	{"lng_dl_memory_error", (std::string) "Memoire insuffisante pour preparer le telechargement."}, \
+	{"lng_dl_http_error", (std::string) "Le serveur a retourne une erreur HTTP. Verifiez l adresse du fichier et reessayez."}, \
+	{"lng_dl_empty_error", (std::string) "Le serveur a retourne un fichier vide. Verifiez la ressource distante."}, \
+	{"lng_dl_memory_limit_error", (std::string) "Le fichier depasse la taille maximale autorisee pour le telechargement en memoire."}, \
 	{"lng_screenreader_nav_menus_help", (std::string) "Appuyer sur haut ou bas pour se déplacer, \"A\" pour valider et \"B\" pour annuler."}, \
 	{"lng_screenreader_main_menu_help", (std::string) "Appuyer sur haut ou bas pour se déplacer, \"A\" pour valider et \"B\" pour annuler. Appuyer sur plus (+) pour quitter le homebrew, sur RS pour afficher l'aide et sur moins (-) pour changer le mode de l'application."}, \
 	{"lng_screenreader_normal_switch", (std::string) "Switch de l'application en mode normal."}, \

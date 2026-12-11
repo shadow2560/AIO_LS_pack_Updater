@@ -93,6 +93,12 @@ static int config_handler(void* config, const char* section, const char* name, c
 		} else {
 			pconfig->s1.dl_app = "";
 		}
+	}else if(MATCH("config", "firmware_list_url")){
+		if (value != 0) {
+			pconfig->s1.firmware_list_url = strdup(value);
+		} else {
+			pconfig->s1.firmware_list_url = "";
+		}
 	}else if(MATCH("config", "atmo_logo_dir")){
 		if (value != 0) {
 			pconfig->s1.atmo_logo_dir = strdup(value);
@@ -163,6 +169,7 @@ void configs_init() {
 	config.s1.app_sha256 = "";
 	config.s1.app_version = "";
 	config.s1.firmware_path = "";
+	config.s1.firmware_list_url = "";
 	config.s1.atmo_logo_dir = "";
 	config.s1.hekate_nologo_file_path = "";
 	config.s1.pack_size = 0;
@@ -229,6 +236,11 @@ void configs_init() {
 				strcpy(firmware_path, config.s1.firmware_path);
 				free((void*)config.s1.firmware_path);
 			}
+			if (strcmp(config.s1.firmware_list_url, "") != 0) {
+				strncpy(firmware_list_url, config.s1.firmware_list_url, sizeof(firmware_list_url) - 1);
+				firmware_list_url[sizeof(firmware_list_url) - 1] = '\0';
+				free((void*)config.s1.firmware_list_url);
+			}
 			if (strcmp(config.s1.atmo_logo_dir, "") != 0) {
 				strcpy(atmo_logo_dir, config.s1.atmo_logo_dir);
 				free((void*)config.s1.atmo_logo_dir);
@@ -271,6 +283,7 @@ void configs_init() {
 	config_beta.s1.app_sha256 = "";
 	config_beta.s1.app_version = "";
 	config_beta.s1.firmware_path = "";
+	config_beta.s1.firmware_list_url = "";
 	config_beta.s1.atmo_logo_dir = "";
 	config_beta.s1.hekate_nologo_file_path = "";
 	config_beta.s1.pack_size = 0;
@@ -336,6 +349,11 @@ void configs_init() {
 			if (strcmp(config_beta.s1.firmware_path, "") != 0) {
 				strcpy(firmware_path_beta, config_beta.s1.firmware_path);
 				free((void*)config_beta.s1.firmware_path);
+			}
+			if (strcmp(config_beta.s1.firmware_list_url, "") != 0) {
+				strncpy(firmware_list_url_beta, config_beta.s1.firmware_list_url, sizeof(firmware_list_url_beta) - 1);
+				firmware_list_url_beta[sizeof(firmware_list_url_beta) - 1] = '\0';
+				free((void*)config_beta.s1.firmware_list_url);
 			}
 			if (strcmp(config_beta.s1.atmo_logo_dir, "") != 0) {
 				strcpy(atmo_logo_dir_beta, config_beta.s1.atmo_logo_dir);

@@ -64,6 +64,8 @@ char app_sha256_url_beta[1003] = "https://github.com/shadow2560/switch_AIO_LS_pa
 char app_version_url_beta[1003] = "https://github.com/shadow2560/switch_AIO_LS_pack/raw/main/app_version.txt";
 char firmware_path[FS_MAX_PATH] = "/dernier_firmware_compatible";
 char firmware_path_beta[FS_MAX_PATH] = "/dernier_firmware_compatible";
+char firmware_list_url[1003] = "https://raw.githubusercontent.com/shadow2560/AIO_LS_pack_Updater/refs/heads/master/firmwares_list.ini";
+char firmware_list_url_beta[1003] = "https://raw.githubusercontent.com/shadow2560/AIO_LS_pack_Updater/refs/heads/master/firmwares_list.ini";
 char atmo_logo_dir[FS_MAX_PATH] = "logo";
 char atmo_logo_dir_beta[FS_MAX_PATH] = "logo";
 char hekate_nologo_file_path[FS_MAX_PATH] = "romfs:/nologo/hekate_ipl.ini";
@@ -385,15 +387,28 @@ static bool to_sd_fs_path(const char *in, char *out, size_t out_sz) {
 
 	if (*p != '/') {
 		int n = snprintf(out, out_sz, "/%s", p);
-		return (n > 0 && (size_t)n < out_sz);
+		if (n <= 0 || (size_t)n >= out_sz) return false;
 	} else {
 		int n = snprintf(out, out_sz, "%s", p);
-		return (n > 0 && (size_t)n < out_sz);
+		if (n <= 0 || (size_t)n >= out_sz) return false;
 	}
+	if (!strcmp(out, "/")) return false;
+	const char *segment = out + 1;
+	for (const char *cursor = segment; ; ++cursor) {
+		if (*cursor == '/' || *cursor == '\0') {
+			size_t segment_length = (size_t)(cursor - segment);
+			if ((segment_length == 1 && segment[0] == '.') ||
+				(segment_length == 2 && segment[0] == '.' && segment[1] == '.')) return false;
+			if (*cursor == '\0') break;
+			segment = cursor + 1;
+		}
+	}
+	return true;
 }
 
 Result removeDir_on_sd(const char* path)
 {
+	if (!path) return MAKERESULT(Module_Libnx, LibnxError_BadInput);
 	debug_log_write("Suppression du dossier \"%s\".\n", path);
     char fs_path[FS_MAX_PATH];
 	if (!to_sd_fs_path(path, fs_path, sizeof(fs_path))) {
@@ -419,49 +434,67 @@ Result removeDir_on_sd(const char* path)
 }
 
 int remove_directory(const char *path) {
+	if (!path || !*path) return -1;
+	const size_t path_len = strlen(path);
+	if (path_len >= FS_MAX_PATH || !strcmp(path, "/") || !strcmp(path, ".") ||
+		!strcmp(path, "..") || !strcmp(path, "./") || !strcmp(path, "../") ||
+		!strcmp(path, "sdmc:/") || !strcmp(path, "sdmc:") ||
+		!strcmp(path, "/firmwares") || !strcmp(path, "firmwares") ||
+		!strcmp(path, "sdmc:/firmwares") || path[path_len - 1] == '/') return -1;
+	const char *segment = path;
+	for (const char *cursor = path; ; ++cursor) {
+		if (*cursor == '/' || *cursor == '\0') {
+			const size_t segment_length = (size_t)(cursor - segment);
+			if ((segment_length == 1 && segment[0] == '.') ||
+				(segment_length == 2 && segment[0] == '.' && segment[1] == '.')) return -1;
+			if (*cursor == '\0') break;
+			segment = cursor + 1;
+		}
+	}
+
+	struct stat root_stat;
+	if (lstat(path, &root_stat) != 0 || !S_ISDIR(root_stat.st_mode) || S_ISLNK(root_stat.st_mode))
+		return -1;
+
 	debug_log_write("Suppression du dossier \"%s\".\n", path);
-   DIR *d = opendir(path);
-   size_t path_len = strlen(path);
-   int r = -1;
-
-   if (d) {
-	  struct dirent *p;
-
-	  r = 0;
-	  while (!r && (p=readdir(d))) {
-		  screenreader_poll_input();
-		  int r2 = -1;
-		  char *buf;
-		  size_t len;
-
-		  // Skip the names "." and ".." as we don't want to recurse on them.
-		  if (!strcmp(p->d_name, ".") || !strcmp(p->d_name, ".."))
-			 continue;
-
-		  len = path_len + strlen(p->d_name) + 2; 
-		  buf = (char*) malloc(len);
-
-		  if (buf) {
-			 struct stat statbuf;
-
-			 snprintf(buf, len, "%s/%s", path, p->d_name);
-			 if (!stat(buf, &statbuf)) {
-				if (S_ISDIR(statbuf.st_mode))
-				   r2 = remove_directory(buf);
-				else
-				   r2 = unlink(buf);
-			 }
-			 free(buf);
-		  }
-		  r = r2;
-	  }
-	  closedir(d);
-   }
-
-   if (!r)
-	  r = rmdir(path);
-
-   return r;
+	DIR *d = opendir(path);
+	if (!d) return -1;
+	int result = 0;
+	struct dirent *entry;
+	char child_path[FS_MAX_PATH];
+	for (;;) {
+		errno = 0;
+		entry = readdir(d);
+		if (!entry) {
+			if (errno != 0) result = -1;
+			break;
+		}
+		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+		screenreader_poll_input();
+		const int child_len = snprintf(child_path, sizeof(child_path), "%s/%s", path, entry->d_name);
+		if (child_len < 0 || (size_t)child_len >= sizeof(child_path)) {
+			result = -1;
+			break;
+		}
+		struct stat child_stat;
+		if (lstat(child_path, &child_stat) != 0) {
+			result = -1;
+			break;
+		}
+		if (S_ISDIR(child_stat.st_mode) && !S_ISLNK(child_stat.st_mode)) {
+			if (remove_directory(child_path) != 0) {
+				result = -1;
+				break;
+			}
+		} else if (unlink(child_path) != 0) {
+			result = -1;
+			break;
+		}
+	}
+	if (closedir(d) != 0 && result == 0) result = -1;
+	if (result == 0 && rmdir(path) != 0) result = -1;
+	if (result != 0) debug_log_write("Echec de suppression du dossier \"%s\" (errno=%d).\n", path, errno);
+	return result;
 }
 
 char * substr(char *s, int x, int y) {
@@ -672,36 +705,29 @@ void smcAmsGetEmunandConfig(EmummcPaths* out_paths) {
 	svcCallSecureMonitor(&args);
 }
 
-void get_sha256_file(const char* filepath, char* ret) {
-	// ret = "";
+bool get_sha256_file(const char* filepath, char* ret) {
+	if (!filepath || !ret) return false;
+	ret[0] = '\0';
 	FILE *file = fopen(filepath, "rb");
-	if (file == NULL) {
-		return;
-	}
+	if (file == NULL) return false;
 	unsigned char sha256_hash[32];
-	const size_t CHUNK = 512 * 1024;
-	char *buf = (char *) malloc(CHUNK);
-	if (!buf) {
-		debug_log_write("Erreur malloc dans get_sha256_file\n");
-		strcpy(ret, "");
-		fclose(file);
-		return;
-	}
+	unsigned char buf[8 * 1024];
 	Sha256Context ctx;
 	sha256ContextCreate(&ctx);
-	size_t i;
-	while((i = fread(buf, 1, CHUNK, file)) > 0) {
-		sha256ContextUpdate(&ctx, buf, i);
-	}
+	size_t readSize;
+	while ((readSize = fread(buf, 1, sizeof(buf), file)) > 0)
+		sha256ContextUpdate(&ctx, buf, readSize);
+	bool success = !ferror(file);
+	if (fclose(file) != 0) success = false;
+	if (!success) return false;
 	sha256ContextGetHash(&ctx, sha256_hash);
-	free(buf);
-	fclose(file);
-	char tmp[3];
-	ret[0] = '\0';
-	for (int j = 0; j < 32; j++) {
-		sprintf(tmp, "%02x", sha256_hash[j]);
-		strcat(ret, tmp);
+	static const char hex[] = "0123456789abcdef";
+	for (size_t i = 0; i < sizeof(sha256_hash); i++) {
+		ret[i * 2] = hex[sha256_hash[i] >> 4];
+		ret[i * 2 + 1] = hex[sha256_hash[i] & 0x0F];
 	}
+	ret[64] = '\0';
+	return true;
 }
 
 void get_sha256_data(void* datas, size_t size, char* ret) {
@@ -734,29 +760,25 @@ void get_sha256_data(void* datas, size_t size, char* ret) {
 	}
 }
 
-void get_sha256_data_for_minizip_opened_file(unzFile* zfile, char* ret) {
+bool get_sha256_data_for_minizip_opened_file(unzFile* zfile, char* ret) {
+	if (!zfile || !ret) return false;
+	ret[0] = '\0';
 	unsigned char sha256_hash[32];
-	const size_t CHUNK = 512 * 1024;
-	char *buf = (char *) malloc(CHUNK);
-	if (!buf) {
-		debug_log_write("Erreur malloc dans get_sha256_data_for_minizip_opened_file\n");
-		strcpy(ret, "");
-		return;
-	}
+	unsigned char buf[8 * 1024];
 	Sha256Context ctx;
 	sha256ContextCreate(&ctx);
-	int r;
-	while ((r = unzReadCurrentFile(*zfile, buf, CHUNK)) > 0) {
-		sha256ContextUpdate(&ctx, buf, r);
-	}
+	int readSize;
+	while ((readSize = unzReadCurrentFile(*zfile, buf, sizeof(buf))) > 0)
+		sha256ContextUpdate(&ctx, buf, (size_t)readSize);
+	if (readSize < 0) return false;
 	sha256ContextGetHash(&ctx, sha256_hash);
-	free(buf);
-	char tmp[3];
-	ret[0] = '\0';
-	for (int j = 0; j < 32; j++) {
-		sprintf(tmp, "%02x", sha256_hash[j]);
-		strcat(ret, tmp);
+	static const char hex[] = "0123456789abcdef";
+	for (size_t i = 0; i < sizeof(sha256_hash); i++) {
+		ret[i * 2] = hex[sha256_hash[i] >> 4];
+		ret[i * 2 + 1] = hex[sha256_hash[i] & 0x0F];
 	}
+	ret[64] = '\0';
+	return true;
 }
 
 bool module_is_running(u64 module) {

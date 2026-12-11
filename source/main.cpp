@@ -24,6 +24,7 @@
 #include "reboot_to_payload.hpp"
 #include "firmwares_install/daybreak-cli.hpp"
 #include "firmwares_install/ams_su.h"
+#include "firmwares_install/FirmwareManager.hpp"
 #include "main_config.h"
 #include "web_launch.h"
 #include "ntp.hpp"
@@ -169,9 +170,16 @@ static void append_speech_line(std::string& text, const std::string& line) {
 	text += line;
 }
 
-static std::string build_firmware_recap_speech(bool aggressiveClean, bool cleanModules) {
+static std::string build_firmware_recap_speech(bool aggressiveClean, bool cleanModules,
+	const FirmwareChoice* externalFirmware = NULL) {
 	std::string text;
 	append_speech_line(text, language_vars["lng_install_pack_recap_begin"]);
+	if (externalFirmware) {
+		char firmwareRecap[512];
+		snprintf(firmwareRecap, sizeof(firmwareRecap), language_vars["lng_firmware_recap_external"].c_str(),
+			externalFirmware->name.c_str());
+		append_speech_line(text, firmwareRecap);
+	}
 	append_speech_line(text, language_vars[aggressiveClean ? "lng_install_pack_recap_agressive_clean" : "lng_install_pack_recap_not_agressive_clean"]);
 	append_speech_line(text, language_vars[cleanModules ? "lng_install_pack_recap_clean_modules" : "lng_install_pack_recap_not_clean_modules"]);
 	return text;
@@ -1602,17 +1610,58 @@ void set_emummc_values() {
 	}
 }
 
-bool fnc_install_firmware() {
+static FirmwareChoice selectedExternalFirmware;
+static bool externalFirmwareSelected = false;
+static std::string externalFirmwarePath;
+static bool firmwareInstallRequestedFromPack = false;
+
+static bool choose_firmware_source(bool automaticMode) {
+	externalFirmwareSelected = false;
+	selectedExternalFirmware = FirmwareChoice();
+	externalFirmwarePath.clear();
+	if (automaticMode) {
+		debug_log_write("Mode automatique: utilisation obligatoire du firmware fourni avec le pack.\n");
+		return true;
+	}
+	if (!ask_question((char*)language_vars["lng_ask_firmware_external_source"].c_str()))
+		return true;
+	const FirmwareSelectionResult result = select_external_firmware(selectedExternalFirmware);
+	// La fenêtre de sélection restaure la console de logs, mais son contenu ne doit
+	// pas rester visible derrière les questions suivantes du parcours.
+	logs_console_clear();
+	select_console(&logs_console);
+	if (result == FirmwareSelectionPack) return true;
+	if (result != FirmwareSelectionExternal) {
+		debug_log_write("FirmwareManager: sélection externe impossible ou annulée.\n");
+		return false;
+	}
+	externalFirmwareSelected = true;
+	return true;
+}
+
+bool fnc_install_firmware(const char* firmwareOverridePath = NULL) {
 #if MEMORY_DIAGNOSTICS
 	MemoryDiagnosticsLogMemory("entrée fnc_install_firmware, avant préparation Daybreak");
 #endif
 	debug_log_write("Début de l'installation du firmware.\n");
-	DIR *dir;
-	if (!beta_mode) {
-		dir = opendir(firmware_path);
-	} else {
-		dir = opendir(firmware_path_beta);
+	// La sélection de la source est décidée par choose_firmware_source() au point d'entrée
+	// du parcours. Ne pas la réinitialiser ici : le firmware seul reste interactif même
+	// lorsqu'une auto-config est active.
+	if (firmwareOverridePath == NULL && externalFirmwareSelected) {
+		if (!prepare_external_firmware(selectedExternalFirmware, externalFirmwarePath)) {
+			printDisplay("\033[0;31m");
+			printDisplay(language_vars["lng_firmware_download_extract_error"].c_str());
+			printDisplay("\033[0;37m\n");
+			ScreenReader::ReadConsole(&logs_console, 0, -1, language_vars["lng_screenreader_context_operation"]);
+			return false;
+		}
+		firmwareOverridePath = externalFirmwarePath.c_str();
 	}
+	const char* selectedFirmwarePath = firmwareOverridePath;
+	if (selectedFirmwarePath == NULL)
+		selectedFirmwarePath = beta_mode ? firmware_path_beta : firmware_path;
+	DIR *dir;
+	dir = opendir(selectedFirmwarePath);
 	if (dir != NULL) {
 		closedir(dir);
 		/*
@@ -1634,7 +1683,7 @@ bool fnc_install_firmware() {
 #if MEMORY_DIAGNOSTICS
 			MemoryDiagnosticsLogMemory("juste avant daybreak_main, firmware stable");
 #endif
-			const bool daybreakResult = daybreak_main(firmware_path, 2, 1, 2);
+			const bool daybreakResult = daybreak_main((char*)selectedFirmwarePath, 2, 1, 2);
 			if (daybreakResult) {
 				debug_log_write("Installation du firmware OK.\n\n");
 				printDisplay("\033[0;32m\n");
@@ -1659,7 +1708,7 @@ bool fnc_install_firmware() {
 #if MEMORY_DIAGNOSTICS
 			MemoryDiagnosticsLogMemory("juste avant daybreak_main, firmware beta");
 #endif
-			const bool daybreakResult = daybreak_main(firmware_path_beta, 2, 1, 2);
+			const bool daybreakResult = daybreak_main((char*)selectedFirmwarePath, 2, 1, 2);
 			if (daybreakResult) {
 				debug_log_write("Installation du firmware OK.\n\n");
 				printDisplay("\033[0;32m\n");
@@ -1682,7 +1731,7 @@ bool fnc_install_firmware() {
 			}
 		}
 	} else {
-		debug_log_write("Erreur, répertoire du firmware \"%s\" non trouvé.\n\n", firmware_path);
+		debug_log_write("Erreur, répertoire du firmware \"%s\" non trouvé.\n\n", selectedFirmwarePath);
 		printDisplay("\033[0;31m");
 		printDisplay(language_vars["lng_install_firmware_error_folder_not_found"].c_str());
 		printDisplay("\033[0;37m\n");
@@ -1724,6 +1773,8 @@ void debug_write_config_infos() {
 	debug_log_write("URL de la dernière version de l'application beta: %s\n", app_version_url_beta);
 	debug_log_write("Chemin local du firmware: %s\n", firmware_path);
 	debug_log_write("Chemin local du firmware beta: %s\n", firmware_path_beta);
+	debug_log_write("URL de la liste des firmwares: %s\n", firmware_list_url);
+	debug_log_write("URL de la liste des firmwares beta: %s\n", firmware_list_url_beta);
 	debug_log_write("Chemin du logo d'Atmosphere: %s\n", atmo_logo_dir);
 	debug_log_write("Chemin du logo d'Atmosphere beta: %s\n", atmo_logo_dir_beta);
 	debug_log_write("Chemin de la config sans logo de Hekate: %s\n", hekate_nologo_file_path);
@@ -2864,66 +2915,44 @@ int main(int argc, char **argv) {
 					select_console(&menu_console);
 					break;
 				}
-				bool update_firmware2 = false;
+				// L'entrée du menu correspond déjà à une demande d'installation du firmware.
+				// Le choix de la source est donc la première question de ce parcours.
+				const bool automaticFirmwareSelection = firmwareInstallRequestedFromPack;
+				firmwareInstallRequestedFromPack = false;
+				if (!choose_firmware_source(automaticFirmwareSelection)) {
+					printDisplay(language_vars["lng_firmware_catalog_error"].c_str());
+					printDisplay("\n");
+					select_console(&menu_console);
+					break;
+				}
+				bool update_firmware2 = true;
 				bool agressive_clean2 = false;
 				bool clean_modules_2 = false;
 				if (autoconfig_enabled) {
-					if (autoconfig_config.c1.agressive_clean == 1) {
+					if (autoconfig_config.c1.agressive_clean == 1)
 						agressive_clean2 = true;
-					}
-					if (autoconfig_config.c1.module_clean == 1) {
+					if (autoconfig_config.c1.module_clean == 1)
 						clean_modules_2 = true;
-					}
-					if (autoconfig_config.c1.use_all_app_functions != 1) {
-						update_firmware2 = true;
-					} else {
-						printDisplay(language_vars["lng_install_pack_recap_begin"].c_str());
-						printDisplay("\n\n");
-						if (agressive_clean2) {
-							printDisplay(language_vars["lng_install_pack_recap_agressive_clean"].c_str());
-							printDisplay("\n");
-						} else {
-							printDisplay(language_vars["lng_install_pack_recap_not_agressive_clean"].c_str());
-							printDisplay("\n");
-						}
-						if (clean_modules_2) {
-							printDisplay(language_vars["lng_install_pack_recap_clean_modules"].c_str());
-							printDisplay("\n");
-						} else {
-							printDisplay(language_vars["lng_install_pack_recap_not_clean_modules"].c_str());
-							printDisplay("\n");
-						}
-						printDisplay("\n");
-						set_next_question_speech_context(build_firmware_recap_speech(agressive_clean2, clean_modules_2));
-						update_firmware2 = ask_question((char*) language_vars["lng_ask_update_firmware"].c_str());
-						if (!update_firmware2)
-							announce_main_menu_return(cursor, true);
-					}
 				} else {
 					agressive_clean2 = ask_question((char*) language_vars["lng_ask_agressive_clean"].c_str());
 					clean_modules_2 = ask_question((char*) language_vars["lng_ask_clean_modules"].c_str());
-					printDisplay(language_vars["lng_install_pack_recap_begin"].c_str());
-					printDisplay("\n\n");
-					if (agressive_clean2) {
-						printDisplay(language_vars["lng_install_pack_recap_agressive_clean"].c_str());
-						printDisplay("\n");
-					} else {
-						printDisplay(language_vars["lng_install_pack_recap_not_agressive_clean"].c_str());
-						printDisplay("\n");
-					}
-					if (clean_modules_2) {
-						printDisplay(language_vars["lng_install_pack_recap_clean_modules"].c_str());
-						printDisplay("\n");
-					} else {
-						printDisplay(language_vars["lng_install_pack_recap_not_clean_modules"].c_str());
-						printDisplay("\n");
-					}
-					printDisplay("\n");
-					set_next_question_speech_context(build_firmware_recap_speech(agressive_clean2, clean_modules_2));
-					update_firmware2 = ask_question((char*) language_vars["lng_ask_update_firmware"].c_str());
-					if (!update_firmware2)
-						announce_main_menu_return(cursor, true);
 				}
+				printDisplay(language_vars["lng_install_pack_recap_begin"].c_str());
+				printDisplay("\n\n");
+				if (externalFirmwareSelected) {
+					printDisplay(language_vars["lng_firmware_recap_external"].c_str(), selectedExternalFirmware.name.c_str());
+					printDisplay("\n");
+				}
+				printDisplay(language_vars[agressive_clean2 ? "lng_install_pack_recap_agressive_clean" : "lng_install_pack_recap_not_agressive_clean"].c_str());
+				printDisplay("\n");
+				printDisplay(language_vars[clean_modules_2 ? "lng_install_pack_recap_clean_modules" : "lng_install_pack_recap_not_clean_modules"].c_str());
+				printDisplay("\n\n");
+				set_next_question_speech_context(build_firmware_recap_speech(agressive_clean2, clean_modules_2,
+					externalFirmwareSelected ? &selectedExternalFirmware : NULL));
+				// Tout récapitulatif d'installation doit obligatoirement être suivi de sa confirmation.
+				update_firmware2 = ask_question((char*) language_vars["lng_ask_update_firmware"].c_str());
+				if (!update_firmware2)
+					announce_main_menu_return(cursor, true);
 				if (update_firmware2) {
 					if (fnc_install_firmware()) {
 #if MEMORY_DIAGNOSTICS
@@ -3105,6 +3134,15 @@ int main(int argc, char **argv) {
 						}
 					}
 				}
+				// Lors de la mise en place du pack, toute auto-config impose le firmware du pack.
+				const bool automaticFirmwareSelection = autoconfig_enabled;
+				if (update_firmware && !choose_firmware_source(automaticFirmwareSelection)) {
+					printDisplay(language_vars["lng_firmware_catalog_error"].c_str());
+					printDisplay("\n");
+					select_console(&menu_console);
+					pack_update_found_install = false;
+					break;
+				}
 				if (update_firmware) {
 					clean_theme = true;
 				} else {
@@ -3211,6 +3249,7 @@ int main(int argc, char **argv) {
 						set_next_question_speech_context(firmwareOnlyRecapSpeech);
 						bool autoconfig_ask_firmware_update=ask_question((char*) language_vars["lng_ask_update_firmware_only"].c_str());
 						if (autoconfig_ask_firmware_update) {
+							firmwareInstallRequestedFromPack = true;
 							goto force_firmware_install;
 						} else {
 							printDisplay(language_vars["lng_install_pack_recap_begin"].c_str());
@@ -3228,6 +3267,10 @@ int main(int argc, char **argv) {
 				printDisplay("\n");
 				if (update_firmware) {
 					printDisplay(language_vars["lng_install_pack_recap_firmware_install"].c_str());
+					if (externalFirmwareSelected) {
+						printDisplay("\n");
+						printDisplay(language_vars["lng_firmware_recap_external"].c_str(), selectedExternalFirmware.name.c_str());
+					}
 					printDisplay("\n");
 				} else {
 					printDisplay(language_vars["lng_install_pack_recap_not_install_firmware"].c_str());
@@ -3291,6 +3334,11 @@ int main(int argc, char **argv) {
 				append_speech_line(packRecapSpeech, packVersionSpeech);
 				if (update_firmware) {
 					append_speech_line(packRecapSpeech, language_vars["lng_install_pack_recap_firmware_install"]);
+					if (externalFirmwareSelected) {
+						char firmwareRecap[512];
+						snprintf(firmwareRecap, sizeof(firmwareRecap), language_vars["lng_firmware_recap_external"].c_str(), selectedExternalFirmware.name.c_str());
+						append_speech_line(packRecapSpeech, firmwareRecap);
+					}
 				} else {
 					append_speech_line(packRecapSpeech, language_vars["lng_install_pack_recap_not_install_firmware"]);
 					append_speech_line(packRecapSpeech, language_vars[clean_theme ? "lng_install_pack_recap_clean_theme" : "lng_install_pack_recap_not_clean_theme"]);

@@ -254,6 +254,9 @@ namespace {
 		bool layerCreated = false;
 		bool windowCreated = false;
 		bool consoleReady = false;
+		bool selectionMode = false;
+		size_t selectedItem = 0;
+		bool selectionConfirmed = false;
 		const char* stage = "start";
 		Result result = 0;
 
@@ -497,6 +500,84 @@ namespace {
 			}
 		}
 
+		int runSelection() {
+			selectionMode = true;
+			prepareSelectedTab();
+			selectedItem = 0;
+			scrollOffset = 0;
+			render();
+			announceSelection(true);
+			int repeatDelay = 0;
+			int repeatCounter = 0;
+			while (appletMainLoop()) {
+				padUpdate(&pad);
+				u64 buttonsDown = padGetButtonsDown(&pad);
+				u64 buttonsHeld = padGetButtons(&pad);
+				ScreenReader::HandleInput(&pad, buttonsDown);
+				if (ScreenReader::IsVirtualReviewActive()) {
+					svcSleepThread(16000000ULL);
+					continue;
+				}
+				if (buttonsDown & HidNpadButton_A) {
+					selectionConfirmed = true;
+					break;
+				}
+				if (buttonsDown & HidNpadButton_B) {
+					selectedItem = 0;
+					selectionConfirmed = true;
+					break;
+				}
+				int directionX = 0;
+				int directionY = 0;
+				if (buttonsHeld & HidNpadButton_Left) directionX = -1;
+				else if (buttonsHeld & HidNpadButton_Right) directionX = 1;
+				if (buttonsHeld & HidNpadButton_Up) directionY = -1;
+				else if (buttonsHeld & HidNpadButton_Down) directionY = 1;
+				const HidAnalogStickState leftStick = padGetStickPos(&pad, 0);
+				const HidAnalogStickState rightStick = padGetStickPos(&pad, 1);
+				if (!directionX && (leftStick.x > 16000 || rightStick.x > 16000)) directionX = 1;
+				else if (!directionX && (leftStick.x < -16000 || rightStick.x < -16000)) directionX = -1;
+				if (!directionY && (leftStick.y > 16000 || rightStick.y > 16000)) directionY = -1;
+				else if (!directionY && (leftStick.y < -16000 || rightStick.y < -16000)) directionY = 1;
+				if (directionX || directionY) {
+					if (repeatDelay > 0) repeatDelay--;
+					if (repeatDelay == 0) {
+						repeatDelay = repeatCounter == 0 ? 12 : (repeatCounter < 5 ? 5 : 2);
+						repeatCounter++;
+					} else { directionX = 0; directionY = 0; }
+				} else {
+					repeatDelay = 0;
+					repeatCounter = 0;
+				}
+				bool selectionChanged = false;
+				if (directionX) {
+					const size_t maximum = wrappedLines.size() > (size_t)contentRows ? wrappedLines.size() - (size_t)contentRows : 0;
+					const size_t next = directionX < 0 ? (scrollOffset > (size_t)contentRows ? scrollOffset - (size_t)contentRows : 0) :
+						std::min(maximum, scrollOffset + (size_t)contentRows);
+					if (next != scrollOffset) { scrollOffset = next; selectedItem = scrollOffset; selectionChanged = true; }
+				} else if (directionY < 0 && selectedItem > 0) {
+					selectedItem--; selectionChanged = true;
+				} else if (directionY > 0 && selectedItem + 1 < wrappedLines.size()) {
+					selectedItem++; selectionChanged = true;
+				}
+				if (selectionChanged) {
+					if (selectedItem < scrollOffset) scrollOffset = selectedItem;
+					else if (selectedItem >= scrollOffset + (size_t)contentRows) scrollOffset = selectedItem - (size_t)contentRows + 1;
+					render();
+					announceSelection();
+				}
+				svcSleepThread(16000000ULL);
+			}
+			return selectionConfirmed ? (int)selectedItem : -1;
+		}
+
+		void announceSelection(bool includeWindowTitle = false) {
+			if (!ScreenReader::IsEnabled() || selectedItem >= wrappedLines.size()) return;
+			ScreenReader::SpeakContext(includeWindowTitle ? windowTitle : "", wrappedLines[selectedItem],
+				language_vars["lng_firmware_selector_help"],
+				(int)selectedItem + 1, (int)tabs[0].lines.size(), includeWindowTitle);
+		}
+
 		void close() {
 			ScreenReader::Interrupt();
 			if (ScreenReader::IsVirtualReviewActive())
@@ -575,6 +656,11 @@ namespace {
 			wrappedLines.clear();
 			wrappedHeadingLevels.clear();
 			for (size_t i = 0; i < tabs[selectedTab].lines.size(); i++) {
+				if (selectionMode) {
+					wrappedLines.push_back(clipText(tabs[selectedTab].lines[i], (size_t)columns));
+					wrappedHeadingLevels.push_back(0);
+					continue;
+				}
 				std::vector<std::string> wrapped;
 				appendWrappedLine(wrapped, tabs[selectedTab].lines[i], (size_t)columns);
 				for (size_t j = 0; j < wrapped.size(); j++) {
@@ -632,16 +718,24 @@ namespace {
 				if (lineIndex < wrappedLines.size()) {
 					const unsigned char level = lineIndex < wrappedHeadingLevels.size() ? wrappedHeadingLevels[lineIndex] : 0;
 					static const char* headingColors[] = {"37", "1;33", "1;36", "1;32", "1;35", "1;34", "1;37"};
-					if (level > 0 && level <= 6) printf("\x1b[%sm%s\x1b[0m", headingColors[level], wrappedLines[lineIndex].c_str());
+					if (selectionMode && lineIndex == selectedItem) printf("\x1b[31m%s\x1b[0m", wrappedLines[lineIndex].c_str());
+					else if (level > 0 && level <= 6) printf("\x1b[%sm%s\x1b[0m", headingColors[level], wrappedLines[lineIndex].c_str());
 					else printf("%s", wrappedLines[lineIndex].c_str());
 				}
 			}
 			printf("\x1b[%d;1H\x1b[90m%.*s\x1b[0m", rows - 2, columns,
 				"------------------------------------------------------------------------------------------------------------------------");
-			printf("\x1b[%d;1H\x1b[33m%s\x1b[0m", rows - 1,
-				clipText(language_vars["lng_textwindow_help_tabs"], (size_t)columns).c_str());
+			if (selectionMode) {
+				char position[128];
+				snprintf(position, sizeof(position), language_vars["lng_textwindow_position"].c_str(),
+					(unsigned long long)(selectedItem + 1), (unsigned long long)wrappedLines.size());
+				printf("\x1b[%d;1H\x1b[36m%s\x1b[0m", rows - 1, clipText(position, (size_t)columns).c_str());
+			} else {
+				printf("\x1b[%d;1H\x1b[33m%s\x1b[0m", rows - 1,
+					clipText(language_vars["lng_textwindow_help_tabs"], (size_t)columns).c_str());
+			}
 			printf("\x1b[%d;1H\x1b[33m%s\x1b[0m", rows,
-				clipText(language_vars["lng_textwindow_help_scroll"], (size_t)columns).c_str());
+				clipText(selectionMode ? language_vars["lng_firmware_selector_help"] : language_vars["lng_textwindow_help_scroll"], (size_t)columns).c_str());
 			consoleUpdate(&textWindowConsole);
 		}
 
@@ -655,20 +749,17 @@ namespace {
 			ScreenReader::ReadConsole(&textWindowConsole,
 				contentFirstRow - 1,
 				contentFirstRow + contentRows - 2,
-				(tabs.size() > 1 ? tabs[selectedTab].title + ". " : ""), "", false, false);
+				"", "", false, false);
 		}
 
 		void readCurrentLine() {
-			const size_t visibleRow = readingLine - scrollOffset;
-			const int consoleLine = contentFirstRow - 1 + (int)visibleRow;
-			ScreenReader::ReadConsole(&textWindowConsole, consoleLine, consoleLine,
-				tabs.size() > 1 ? tabs[selectedTab].title + ". " : "", "", false, false);
+			if (readingLine >= wrappedLines.size()) return;
+			std::string text = wrappedLines[readingLine];
+			ScreenReader::Speak(text);
 		}
 
 		void announcePage(bool readContent) {
-			std::string context = windowTitle;
-			if (tabs.size() > 1)
-				context += ". " + tabs[selectedTab].title;
+			std::string context = windowTitle + ". " + tabs[selectedTab].title;
 			ScreenReader::SpeakContext("", context, "", -1, -1, true);
 			if (readContent)
 				readVisiblePage();
@@ -728,3 +819,26 @@ bool TextWindow::Show(const std::string& title, const std::string& windowTitle, 
 	debug_log_write("TextWindow: closed and underlying application content restored.\n");
 	return true;
 }
+
+int TextWindow::Select(const std::string& title, const std::string& windowTitle, const std::vector<std::string>& choices) {
+	if (choices.empty()) return -1;
+	TextWindowSession session;
+	session.title = title;
+	session.windowTitle = windowTitle;
+	session.selectionMode = true;
+	TextWindowTab tab;
+	tab.title = title;
+	tab.lines = choices;
+	session.tabs.push_back(tab);
+	if (!session.initialize()) {
+		ScreenReader::Speak(language_vars["lng_textwindow_init_error"]);
+		session.close();
+		return -1;
+	}
+	debug_log_write("TextWindow selector: opened, choices=%d.\n", (int)choices.size());
+	int result = session.runSelection();
+	session.close();
+	debug_log_write("TextWindow selector: closed, selected=%d.\n", result);
+	return result;
+}
+

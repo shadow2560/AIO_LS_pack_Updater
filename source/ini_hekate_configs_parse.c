@@ -2,12 +2,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
 #include <switch.h>
 
 #include "ini_hekate_configs_parse.h"
 #include "getdelim.h"
-
-#define MAX_LINE_LENGTH 256
 
 void stripLeadingTrailingSpaces(char* str) {
 	if (str == NULL)
@@ -18,6 +17,10 @@ void stripLeadingTrailingSpaces(char* str) {
 		++start;
 
 	size_t len = strlen(start);
+	if (len == 0) {
+		str[0] = '\0';
+		return;
+	}
 	char* end = start + len - 1;
 	while (end > start && isspace((unsigned char)*end))
 		--end;
@@ -25,30 +28,38 @@ void stripLeadingTrailingSpaces(char* str) {
 	*(end + 1) = '\0';
 
 	if (start != str)
-		memmove(str, start, len - (start - str) + 1);
+		memmove(str, start, len + 1);
 }
 
-void parseKeyValue(const char* line, char** key, char** value) {
+static bool parseKeyValue(const char* line, char** key, char** value) {
+	*key = NULL;
+	*value = NULL;
 	char* keyValueSeparator = strchr(line, '=');
 	if (keyValueSeparator != NULL) {
-		*keyValueSeparator = '\0';
-		*key = strdup(line);
+		const size_t keyLength = (size_t)(keyValueSeparator - line);
+		*key = malloc(keyLength + 1);
+		if (!*key)
+			return false;
+		memcpy(*key, line, keyLength);
+		(*key)[keyLength] = '\0';
 		*value = strdup(keyValueSeparator + 1);
+		if (!*value) {
+			free(*key);
+			*key = NULL;
+			return false;
+		}
 		stripLeadingTrailingSpaces(*key);
 		stripLeadingTrailingSpaces(*value);
 	} else {
-		*key = NULL;
-		*value = NULL;
+		return true;
 	}
+	return true;
 }
 
-void parseIniFile(const char* fileName, IniData* iniData, bool is_main_config) {
-	FILE* file = fopen(fileName, "r");
-
-	if (file == NULL) {
-		// printf("Failed to open file: %s\n", filename);
-		return;
-	}
+static bool parse_ini_stream(FILE* file, const char* sourceName, IniData* iniData, bool is_main_config) {
+	if (!file || !sourceName || !iniData)
+		return false;
+	const size_t initialSectionCount = iniData->numSections;
 
 	char* line = NULL;
 	size_t line_size = 0;
@@ -67,38 +78,20 @@ void parseIniFile(const char* fileName, IniData* iniData, bool is_main_config) {
 	const char* comment_char_list = "#";
 
 	int lineCount = 0;
-	int lastLineRead = 0;
+	bool allocationFailed = false;
 
-size_t len;
+	size_t len;
 	while (1) {
-		int result = getline(&line, &line_size, file);
-		if (result == -1) {
-			if (currentSection == NULL && !lastLineRead) {
-				lastLineRead = 1;
-				continue;
-			} else {
-				break;
-			}
+		errno = 0;
+		const ssize_t line_result = getline(&line, &line_size, file);
+		if (line_result < 0) {
+			if (errno == ENOMEM || ferror(file))
+				allocationFailed = true;
+			break;
 		}
-		// Remove trailing newline character
 		len = strlen(line);
-		if (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-			line[len - 1] = '\0';
-		} else {
-			// Line doesn't end with newline, so it's incomplete
-			while (getline(&line, &line_size, file) != -1) {
-				len = strlen(line);
-				if (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-					line[len - 1] = '\0';
-					break;
-				}
-			}
-		}
-
-		len = strlen(line);
-		if (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-			line[len - 1] = '\0';
-		}
+		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+			line[--len] = '\0';
 		stripLeadingTrailingSpaces(line); // Strip leading and trailing spaces
 		len = strlen(line);
 
@@ -186,14 +179,23 @@ lineCount++;
 			if (sectionNameEnd != NULL) {
 				*sectionNameEnd = '\0'; // Terminate the section name
 				char* sectionName = strdup(sectionNameStart);
-				iniData->sections = realloc(iniData->sections, (iniData->numSections + 1) * sizeof(Section));
+				char* sectionFile = strdup(sourceName);
+				Section* newSections = NULL;
+				if (sectionName && sectionFile && iniData->numSections < (size_t)-1 / sizeof(Section))
+					newSections = realloc(iniData->sections, (iniData->numSections + 1) * sizeof(Section));
+				if (!sectionName || !sectionFile || !newSections) {
+					free(sectionName);
+					free(sectionFile);
+					allocationFailed = true;
+					break;
+				}
+				iniData->sections = newSections;
 				currentSection = &iniData->sections[iniData->numSections];
 				currentSection->section = sectionName;
 				currentSection->keyValues = NULL;
 				currentSection->lineNumber = lineCount;
 				currentSection->numKeyValues = 0;
 				currentSection->is_main_config = is_main_config;
-				char* sectionFile = strdup(fileName);
 				currentSection->filePath = sectionFile;
 				
 				iniData->numSections++;
@@ -203,8 +205,23 @@ lineCount++;
 			if (currentSection != NULL) {
 				char* key;
 				char* value;
-				parseKeyValue(line, &key, &value);
-				currentSection->keyValues = realloc(currentSection->keyValues, (currentSection->numKeyValues + 1) * sizeof(KeyValue));
+				if (!parseKeyValue(line, &key, &value)) {
+					allocationFailed = true;
+					break;
+				}
+				if (!key || !value)
+					continue;
+				KeyValue* newKeyValues = NULL;
+				if (currentSection->numKeyValues < (size_t)-1 / sizeof(KeyValue))
+					newKeyValues = realloc(currentSection->keyValues,
+						(currentSection->numKeyValues + 1) * sizeof(KeyValue));
+				if (!newKeyValues) {
+					free(key);
+					free(value);
+					allocationFailed = true;
+					break;
+				}
+				currentSection->keyValues = newKeyValues;
 				KeyValue* keyValue = &currentSection->keyValues[currentSection->numKeyValues];
 				keyValue->key = key;
 				keyValue->value = value;
@@ -213,34 +230,46 @@ lineCount++;
 			}
 		}
 
-		if (lastLineRead && currentSection == NULL && lineCount > 2) {
-			break;
-		}
-
-	}
-
-	if (lastLineRead && currentSection == NULL) {
-		// Handle the case where the last line is a section declaration without key-value pairs
-		char* sectionNameStart = line + 1; // Skip the '['
-		char* sectionNameEnd = strchr(sectionNameStart, ']');
-		if (sectionNameEnd != NULL) {
-			*sectionNameEnd = '\0'; // Terminate the section name
-			char* sectionName = strdup(sectionNameStart);
-			stripLeadingTrailingSpaces(sectionName);
-			iniData->sections = realloc(iniData->sections, (iniData->numSections + 1) * sizeof(Section));
-			currentSection = &iniData->sections[iniData->numSections];
-			currentSection->section = sectionName;
-			currentSection->keyValues = NULL;
-			currentSection->numKeyValues = 0;
-			currentSection->is_main_config = is_main_config;
-			iniData->numSections++;
-		}
 	}
 
 	free(line);
-	fclose(file);
+	if (allocationFailed) {
+		while (iniData->numSections > initialSectionCount) {
+			Section* section = &iniData->sections[--iniData->numSections];
+			free(section->section);
+			for (size_t i = 0; i < section->numKeyValues; i++) {
+				free(section->keyValues[i].key);
+				free(section->keyValues[i].value);
+			}
+			free(section->keyValues);
+			free(section->filePath);
+		}
+	}
 
-	return;
+	return !allocationFailed;
+}
+
+bool parseIniFile(const char* fileName, IniData* iniData, bool is_main_config) {
+	if (!fileName || !iniData)
+		return false;
+	FILE* file = fopen(fileName, "r");
+	if (!file)
+		return false;
+	const bool result = parse_ini_stream(file, fileName, iniData, is_main_config);
+	fclose(file);
+	return result;
+}
+
+bool parseIniBuffer(const char* buffer, size_t bufferSize, const char* sourceName, IniData* iniData, bool is_main_config) {
+	if (!buffer || !bufferSize || !sourceName || !iniData)
+		return false;
+	FILE* file = fmemopen((void*)buffer, bufferSize, "r");
+	if (!file)
+		return false;
+	const bool result = parse_ini_stream(file, sourceName, iniData, is_main_config);
+	if (fclose(file) != 0)
+		return false;
+	return result;
 }
 
 void removeSection(IniData* iniData, size_t sectionIndex) {
@@ -265,7 +294,14 @@ void removeSection(IniData* iniData, size_t sectionIndex) {
 	}
 
 	iniData->numSections--;
-	iniData->sections = realloc(iniData->sections, iniData->numSections * sizeof(Section));
+	if (iniData->numSections == 0) {
+		free(iniData->sections);
+		iniData->sections = NULL;
+	} else {
+		Section* smallerSections = realloc(iniData->sections, iniData->numSections * sizeof(Section));
+		if (smallerSections)
+			iniData->sections = smallerSections;
+	}
 }
 
 void removeKeyInSection(IniData* iniData, size_t sectionIndex, size_t keyIndex) {
@@ -286,7 +322,14 @@ void removeKeyInSection(IniData* iniData, size_t sectionIndex, size_t keyIndex) 
 	}
 
 	section->numKeyValues--;
-	section->keyValues = realloc(section->keyValues, section->numKeyValues * sizeof(KeyValue));
+	if (section->numKeyValues == 0) {
+		free(section->keyValues);
+		section->keyValues = NULL;
+	} else {
+		KeyValue* smallerKeyValues = realloc(section->keyValues, section->numKeyValues * sizeof(KeyValue));
+		if (smallerKeyValues)
+			section->keyValues = smallerKeyValues;
+	}
 }
 
 void freeIniData(IniData* iniData) {
