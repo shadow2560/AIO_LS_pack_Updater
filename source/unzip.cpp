@@ -15,32 +15,14 @@
 
 #include "download.hpp"
 #include "main_util.h"
+#include "zip_utils.h"
+#include "sha256_utils.h"
 #include "unzip.hpp"
 #include "hb_translate.hpp"
 #include "screenreader/ScreenReader.hpp"
 
 static bool safe_pack_zip_entry(const char* name, bool& isDirectory) {
-	if (!name || !*name || name[0] == '/') return false;
-	const size_t length = strlen(name);
-	if (length >= FS_MAX_PATH) return false;
-	for (const unsigned char* p = (const unsigned char*)name; *p; ++p) {
-		if (*p < 32 || *p == 127 || *p == '\\' || *p == ':' || *p == '*' || *p == '?' ||
-			*p == '"' || *p == '<' || *p == '>' || *p == '|') return false;
-	}
-	isDirectory = name[length - 1] == '/';
-	const char* segment = name;
-	for (const char* p = name; ; ++p) {
-		if (*p == '/' || *p == '\0') {
-			const size_t segmentLength = (size_t)(p - segment);
-			if (segmentLength == 0 && *p == '/') return false;
-			if ((segmentLength == 1 && segment[0] == '.') ||
-				(segmentLength == 2 && segment[0] == '.' && segment[1] == '.') ||
-				(segmentLength && (segment[segmentLength - 1] == '.' || segment[segmentLength - 1] == ' '))) return false;
-			if (*p == '\0') break;
-			segment = p + 1;
-		}
-	}
-	return true;
+	return zip_validate_entry_path(name, &isDirectory);
 }
 
 struct PackZipPath {
@@ -71,7 +53,7 @@ static bool validate_pack_zip_archive(unzFile archive) {
 			(fileType == S_IFDIR && !isDirectory) || (fileType == S_IFREG && isDirectory) ||
 			(isDirectory && info.uncompressed_size != 0)) return false;
 		totalPathBytes += info.size_filename;
-		if (totalPathBytes > 4 * 1024 * 1024) return false;
+		if (totalPathBytes > 4 * 8 * 1024 * 1024) return false;
 		PackZipPath path;
 		path.path.assign(entryName, info.size_filename);
 		if (isDirectory) path.path.resize(path.path.size() - 1);
@@ -130,6 +112,8 @@ static bool make_pack_parent_directories(const char* filePath) {
 }
 
 extern PadState pad;
+extern void printDisplay(const char* text, ...);
+
 // #include "json.hpp"
 // #include "zip.h"
 
@@ -695,7 +679,7 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 			const unsigned int percent = (unsigned int)(((i + 1) * 100ULL) / gi.number_entry);
 			if (percent >= lastExtractionSpeechPercent + 20 || i + 1 == gi.number_entry) {
 				char progressMessage[128];
-				snprintf(progressMessage, sizeof(progressMessage), language_vars["lng_firmware_extract_progress"].c_str(), percent);
+				snprintf(progressMessage, sizeof(progressMessage), language_vars["lng_archive_extraction_progress"].c_str(), percent);
 				ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_extraction"],
 					progressMessage, "");
 				lastExtractionSpeechPercent = percent;
@@ -908,8 +892,8 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 				outfile = fopen(filename_on_sd, "rb");
 				if (outfile != NULL) {
 					fclose(outfile);
-					if (!get_sha256_data_for_minizip_opened_file(&zfile, sha256_in_test) ||
-						!get_sha256_file(filename_on_sd, sha256_out_test) ||
+					if (!sha256_calculate_minizip_entry(&zfile, sha256_in_test, file_info.uncompressed_size, NULL, NULL) ||
+						!sha256_calculate_file(filename_on_sd, sha256_out_test, NULL, NULL) ||
 						unzCloseCurrentFile(zfile) != UNZ_OK) {
 						debug_log_write("Impossible de vérifier le SHA-256 de l'entrée ZIP %s.\n", filename_on_sd);
 						unzClose(zfile);
@@ -1041,7 +1025,7 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 
 		if ((!beta_mode && pack_files_in_zip_sha256_verify_before_copy_param == 1) || (beta_mode && pack_files_in_zip_sha256_verify_before_copy_param_beta == 1)) {
 			memset(sha256_out_test, '\0', sizeof(sha256_out_test));
-			if (!get_sha256_file(output_file_path, sha256_out_test)) {
+			if (!sha256_calculate_file(output_file_path, sha256_out_test, NULL, NULL)) {
 				debug_log_write("Impossible de relire le fichier extrait pour vérifier son SHA-256 : %s.\n", output_file_path);
 				remove(output_file_path);
 				unzClose(zfile);
@@ -1060,7 +1044,7 @@ int unzip(const char *output, char *subfolder_in_zip, bool keep_files) {
 				// unzReadCurrentFile(zfile, temp_file, file_info.uncompressed_size);
 				// get_sha256_data(temp_file, file_info.uncompressed_size, sha256_in_test);
 				// free(temp_file);
-				if (!get_sha256_data_for_minizip_opened_file(&zfile, sha256_in_test)) {
+				if (!sha256_calculate_minizip_entry(&zfile, sha256_in_test, file_info.uncompressed_size, NULL, NULL)) {
 					debug_log_write("Erreur de lecture ZIP pendant le calcul du SHA-256 : %s.\n", filename_on_sd);
 					remove(output_file_path);
 					unzCloseCurrentFile(zfile);

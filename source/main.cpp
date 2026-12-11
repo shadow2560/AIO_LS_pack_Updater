@@ -7,6 +7,7 @@
 #include <string>
 #include <stdlib.h>
 #include <time.h>
+#include <sys/stat.h>
 
 #include <filesystem>
 #include <vector>
@@ -15,6 +16,7 @@
 #include "contents_install/util/util.hpp"
 
 #include "main_util.h"
+#include "sha256_utils.h"
 #include "hb_translate.hpp"
 #include "download.hpp"
 #include "ini_hekate_configs_parse.h"
@@ -86,6 +88,41 @@ static void MemoryDiagnosticsLogPostDaybreakMemory(const char *stage) {
 
 extern "C" void screenreader_poll_input(void) {
 	ScreenReader::PollInput(&pad);
+}
+
+void printDisplay(const char *text, ...);
+
+typedef struct {
+	unsigned int lastDisplayPercent;
+	unsigned int lastSpeechPercent;
+} MainSha256Progress;
+
+static void main_sha256_progress(uint64_t processed, uint64_t total, void* userData) {
+	MainSha256Progress* progress = (MainSha256Progress*)userData;
+	if (!progress || !total) return;
+	ScreenReader::PollInput(&pad);
+	const unsigned int percent = (unsigned int)((processed * 100ULL) / total);
+	if (percent >= progress->lastDisplayPercent + 10 || processed >= total) {
+		printDisplay(language_vars["lng_sha256_calculation_progress"].c_str(), percent);
+		printDisplay("\n");
+		progress->lastDisplayPercent = percent;
+	}
+	if (percent >= progress->lastSpeechPercent + 25 || processed >= total) {
+		char progressMessage[128];
+		snprintf(progressMessage, sizeof(progressMessage), language_vars["lng_sha256_calculation_progress"].c_str(), percent);
+		ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_operation"], progressMessage, "");
+		progress->lastSpeechPercent = percent;
+	}
+}
+
+static bool calculate_downloaded_file_sha256(const char* path, char output[65], bool showProgress) {
+	if (showProgress) {
+		ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_operation"], language_vars["lng_calculate_sha256_of_downloaded_file"], "");
+		printDisplay(language_vars["lng_calculate_sha256_of_downloaded_file"].c_str());
+		printDisplay("\n");
+	}
+	MainSha256Progress progress = {};
+	return sha256_calculate_file(path, output, showProgress ? main_sha256_progress : NULL, &progress);
 }
 
 /* ConsoleFont custom_font;
@@ -432,7 +469,7 @@ static bool display_changelog(const char* baseUrl) {
 		localizedUrl.insert(dot, "_" + language);
 	selectedUrl = localizedUrl;
 
-	MemoryStruct_t downloaded = {NULL, 0, 2 * 1024 * 1024};
+	MemoryStruct_t downloaded = {NULL, 0, 2 * 8 * 1024 * 1024};
 	std::vector<char> requestUrl(localizedUrl.begin(), localizedUrl.end());
 	requestUrl.push_back('\0');
 	bool success = downloadInMemory(requestUrl.data(), &downloaded, OFF, false);
@@ -1911,11 +1948,9 @@ bool auto_update_app(bool update_app) {
 			}
 			if (dl_app_res) {
 				if (strcmp(app_sha256, "") != 0) {
-					speak_operation_message(language_vars["lng_calculate_sha256_of_downloaded_file"], true);
-					printDisplay(language_vars["lng_calculate_sha256_of_downloaded_file"].c_str());
-					printDisplay("\n");
+
 					char dl_app_sha256[65] = "";
-					get_sha256_file(TEMP_FILE, dl_app_sha256);
+					calculate_downloaded_file_sha256(TEMP_FILE, dl_app_sha256, false);
 					debug_log_write("SHA256 de l'app à télécharger: ");
 					debug_log_write("%s", app_sha256);
 					debug_log_write("\n");
@@ -3443,11 +3478,11 @@ int main(int argc, char **argv) {
 						}
 						if (dl_pack_res) {
 							if (strcmp(pack_sha256, "") != 0) {
-								speak_operation_message(language_vars["lng_calculate_sha256_of_downloaded_file"], true);
-								printDisplay(language_vars["lng_calculate_sha256_of_downloaded_file"].c_str());
-								printDisplay("\n");
+
 								char dl_pack_sha256[65] = "";
-								get_sha256_file(TEMP_FILE, dl_pack_sha256);
+								struct stat packZipStat = {};
+								const bool showPackSha256Progress = stat(TEMP_FILE, &packZipStat) == 0 && packZipStat.st_size >= 8 * 1024 * 1024;
+								calculate_downloaded_file_sha256(TEMP_FILE, dl_pack_sha256, showPackSha256Progress);
 								debug_log_write("SHA256 du pack à télécharger: ");
 								debug_log_write("%s", pack_sha256);
 								debug_log_write("\n");
@@ -3508,11 +3543,11 @@ int main(int argc, char **argv) {
 									}
 									if (dl_pack_res2) {
 										if (strcmp(custom_files_pack_sha256, "") != 0) {
-											speak_operation_message(language_vars["lng_calculate_sha256_of_downloaded_file"], true);
-											printDisplay(language_vars["lng_calculate_sha256_of_downloaded_file"].c_str());
-											printDisplay("\n");
+
 											char dl_custom_files_pack_sha256[65] = "";
-											get_sha256_file(TEMP_FILE, dl_custom_files_pack_sha256);
+											struct stat customPackZipStat = {};
+											const bool showCustomPackSha256Progress = stat(TEMP_FILE, &customPackZipStat) == 0 && customPackZipStat.st_size >= 8 * 1024 * 1024;
+											calculate_downloaded_file_sha256(TEMP_FILE, dl_custom_files_pack_sha256, showCustomPackSha256Progress);
 											debug_log_write("SHA256 du fichier zip complémentaire au pack à télécharger: ");
 											debug_log_write("%s", custom_files_pack_sha256);
 											debug_log_write("\n");

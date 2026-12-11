@@ -69,10 +69,10 @@ extern translation_map language_vars;
 	{"lng_firmware_recap_external", (std::string) "Firmware externe sélectionné : %s"}, \
 	{"lng_firmware_download_extract_error", (std::string) "Impossible de télécharger, vérifier ou extraire le firmware sélectionné. L'installation est annulée."}, \
 	{"lng_firmware_catalog_error", (std::string) "Impossible de récupérer ou d'analyser la liste des firmwares externes. L'installation est annulée."}, \
-	{"lng_firmware_sha256_progress", (std::string) "Calcul du SHA-256 : %u%%"}, \
+	{"lng_sha256_calculation_progress", (std::string) "Calcul du SHA-256 : %u%%"}, \
 	{"lng_firmware_sha256_finished", (std::string) "Vérification du SHA-256 terminée."}, \
 	{"lng_firmware_extract_started", (std::string) "Début de l'extraction du firmware."}, \
-	{"lng_firmware_extract_progress", (std::string) "Progression de l'extraction : %u%%"}, \
+	{"lng_archive_extraction_progress", (std::string) "Progression de l'extraction : %u%%"}, \
 	{"lng_firmware_sha256_file", (std::string) "Vérification SHA-256 du fichier extrait : %s"}, \
 	{"lng_firmware_extract_finished", (std::string) "Extraction du firmware terminée."}, \
 	{"lng_textwindow_empty", (std::string) "Aucun contenu dans cet onglet."}, \

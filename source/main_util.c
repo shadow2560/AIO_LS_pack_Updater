@@ -13,6 +13,7 @@
 #include <switch.h>
 
 #include "main_util.h"
+#include "sha256_utils.h"
 #include "DebugConfig.h"
 
 extern void screenreader_poll_input(void);
@@ -706,79 +707,16 @@ void smcAmsGetEmunandConfig(EmummcPaths* out_paths) {
 }
 
 bool get_sha256_file(const char* filepath, char* ret) {
-	if (!filepath || !ret) return false;
-	ret[0] = '\0';
-	FILE *file = fopen(filepath, "rb");
-	if (file == NULL) return false;
-	unsigned char sha256_hash[32];
-	unsigned char buf[8 * 1024];
-	Sha256Context ctx;
-	sha256ContextCreate(&ctx);
-	size_t readSize;
-	while ((readSize = fread(buf, 1, sizeof(buf), file)) > 0)
-		sha256ContextUpdate(&ctx, buf, readSize);
-	bool success = !ferror(file);
-	if (fclose(file) != 0) success = false;
-	if (!success) return false;
-	sha256ContextGetHash(&ctx, sha256_hash);
-	static const char hex[] = "0123456789abcdef";
-	for (size_t i = 0; i < sizeof(sha256_hash); i++) {
-		ret[i * 2] = hex[sha256_hash[i] >> 4];
-		ret[i * 2 + 1] = hex[sha256_hash[i] & 0x0F];
-	}
-	ret[64] = '\0';
-	return true;
+	return sha256_calculate_file(filepath, ret, NULL, NULL);
 }
 
 void get_sha256_data(void* datas, size_t size, char* ret) {
-	// ret = "";
-	// FILE* file=fmemopen(datas, size, "r");
-	unsigned char sha256_hash[32];
-	const size_t CHUNK = 512 * 1024;
-	char *buf = (char *) malloc(CHUNK);
-	if (!buf) {
-		debug_log_write("Erreur malloc dans get_sha256_data\n");
-		strcpy(ret, "");
-		return;
-	}
-	// char * buf = (char *) malloc(512);
-	Sha256Context ctx;
-	sha256ContextCreate(&ctx);
-	// size_t i;
-	// while((i = fread(buf, 1, CHUNK, file)) > 0) {
-		// sha256ContextUpdate(&ctx, buf, i);
-	// }
-	sha256ContextUpdate(&ctx, datas, size);
-	sha256ContextGetHash(&ctx, sha256_hash);
-	// free(buf);
-	// fclose(file);
-	char tmp[3];
-	ret[0] = '\0';
-	for (int j = 0; j < 32; j++) {
-		sprintf(tmp, "%02x", sha256_hash[j]);
-		strcat(ret, tmp);
-	}
+	if (!ret) return;
+	if (!sha256_calculate_data(datas, size, ret)) ret[0] = '\0';
 }
 
 bool get_sha256_data_for_minizip_opened_file(unzFile* zfile, char* ret) {
-	if (!zfile || !ret) return false;
-	ret[0] = '\0';
-	unsigned char sha256_hash[32];
-	unsigned char buf[8 * 1024];
-	Sha256Context ctx;
-	sha256ContextCreate(&ctx);
-	int readSize;
-	while ((readSize = unzReadCurrentFile(*zfile, buf, sizeof(buf))) > 0)
-		sha256ContextUpdate(&ctx, buf, (size_t)readSize);
-	if (readSize < 0) return false;
-	sha256ContextGetHash(&ctx, sha256_hash);
-	static const char hex[] = "0123456789abcdef";
-	for (size_t i = 0; i < sizeof(sha256_hash); i++) {
-		ret[i * 2] = hex[sha256_hash[i] >> 4];
-		ret[i * 2 + 1] = hex[sha256_hash[i] & 0x0F];
-	}
-	ret[64] = '\0';
-	return true;
+	return sha256_calculate_minizip_entry(zfile, ret, 0, NULL, NULL);
 }
 
 bool module_is_running(u64 module) {

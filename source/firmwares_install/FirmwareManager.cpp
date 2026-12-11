@@ -14,6 +14,8 @@
 #include "TextWindow.hpp"
 #include "download.hpp"
 #include "main_util.h"
+#include "zip_utils.h"
+#include "sha256_utils.h"
 #include "hb_translate.hpp"
 #include "ini_hekate_configs_parse.h"
 #include "screenreader/ScreenReader.hpp"
@@ -22,7 +24,7 @@ extern PadState pad;
 extern void printDisplay(const char* text, ...);
 
 namespace {
-	static const long FIRMWARE_LIST_MAX_SIZE = 1024 * 1024;
+	static const long FIRMWARE_LIST_MAX_SIZE = 8 * 1024 * 1024;
 	static const char* FIRMWARE_DOWNLOAD_PATH = "/switch/AIO_LS_pack_Updater/firmware_download.zip";
 	static const char* FIRMWARE_ROOT_PATH = "/firmwares";
 
@@ -186,58 +188,34 @@ namespace {
 		return true;
 	}
 
-	void sha256_to_hex(const unsigned char hash[32], char output[65]) {
-		static const char hex[] = "0123456789abcdef";
-		for (size_t i = 0; i < 32; ++i) {
-			output[i * 2] = hex[hash[i] >> 4];
-			output[i * 2 + 1] = hex[hash[i] & 0x0F];
+	typedef struct {
+		unsigned int lastDisplayPercent;
+		unsigned int lastSpeechPercent;
+	} FirmwareSha256Progress;
+
+	void firmware_sha256_progress(uint64_t processed, uint64_t total, void* userData) {
+		FirmwareSha256Progress* progress = (FirmwareSha256Progress*)userData;
+		if (!progress || !total) return;
+		ScreenReader::PollInput(&pad);
+		const unsigned int percent = (unsigned int)((processed * 100ULL) / total);
+		if (percent >= progress->lastDisplayPercent + 10 || processed >= total) {
+			printDisplay(language_vars["lng_sha256_calculation_progress"].c_str(), percent);
+			printDisplay("\n");
+			progress->lastDisplayPercent = percent;
 		}
-		output[64] = '\0';
+		if (percent >= progress->lastSpeechPercent + 25 || processed >= total) {
+			char progressMessage[128];
+			snprintf(progressMessage, sizeof(progressMessage), language_vars["lng_sha256_calculation_progress"].c_str(), percent);
+			ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_operation"], progressMessage, "");
+			progress->lastSpeechPercent = percent;
+		}
 	}
 
-	bool calculate_firmware_file_sha256(const char* path, char output[65], bool announceProgress) {
+	bool calculate_firmware_file_sha256(const char* path, char output[65], bool showProgress) {
 		if (!path || !output) return false;
-		output[0] = '\0';
-		FILE* file = fopen(path, "rb");
-		if (!file) return false;
-		struct stat fileStat = {};
-		const bool hasSize = stat(path, &fileStat) == 0 && fileStat.st_size > 0;
-		const unsigned long long totalSize = hasSize ? (unsigned long long)fileStat.st_size : 0;
-		unsigned long long processed = 0;
-		unsigned int lastSpeechPercent = 0;
-		unsigned char buffer[32 * 1024];
-		unsigned char hash[32];
-		Sha256Context context;
-		sha256ContextCreate(&context);
-		bool success = true;
-		size_t readSize;
-		while ((readSize = fread(buffer, 1, sizeof(buffer), file)) > 0) {
-			sha256ContextUpdate(&context, buffer, readSize);
-			processed += readSize;
-			ScreenReader::PollInput(&pad);
-			if (announceProgress && hasSize) {
-				const unsigned int percent = (unsigned int)((processed * 100ULL) / totalSize);
-				if (percent >= lastSpeechPercent + 25 || processed == totalSize) {
-					char progressMessage[128];
-					snprintf(progressMessage, sizeof(progressMessage), language_vars["lng_firmware_sha256_progress"].c_str(), percent);
-					ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_operation"],
-						progressMessage, "");
-					lastSpeechPercent = percent;
-				}
-			}
-		}
-		if (ferror(file)) success = false;
-		if (fclose(file) != 0) success = false;
-		if (!success) return false;
-		sha256ContextGetHash(&context, hash);
-		sha256_to_hex(hash, output);
-		if (announceProgress && (!hasSize || lastSpeechPercent < 100)) {
-			char progressMessage[128];
-			snprintf(progressMessage, sizeof(progressMessage), language_vars["lng_firmware_sha256_progress"].c_str(), 100U);
-			ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_operation"],
-				progressMessage, "");
-		}
-		return true;
+		FirmwareSha256Progress progress = {};
+		return sha256_calculate_file(path, output,
+			showProgress ? firmware_sha256_progress : NULL, &progress);
 	}
 
 	bool make_directories(const char* path) {
@@ -258,27 +236,7 @@ namespace {
 	}
 
 	bool safe_zip_entry(const char* name, bool& isDirectory) {
-		if (!name || !*name || name[0] == '/') return false;
-		const size_t length = strlen(name);
-		if (length >= FS_MAX_PATH) return false;
-		for (const unsigned char* p = (const unsigned char*)name; *p; ++p) {
-			if (*p < 32 || *p == 127 || *p == '\\' || *p == ':' || *p == '*' || *p == '?' ||
-				*p == '\"' || *p == '<' || *p == '>' || *p == '|') return false;
-		}
-		isDirectory = name[length - 1] == '/';
-		const char* segment = name;
-		for (const char* p = name; ; ++p) {
-			if (*p == '/' || *p == '\0') {
-				const size_t segmentLength = (size_t)(p - segment);
-				if (segmentLength == 0 && *p == '/') return false;
-				if ((segmentLength == 1 && segment[0] == '.') ||
-					(segmentLength == 2 && segment[0] == '.' && segment[1] == '.') ||
-					(segmentLength && (segment[segmentLength - 1] == '.' || segment[segmentLength - 1] == ' '))) return false;
-				if (*p == '\0') break;
-				segment = p + 1;
-			}
-		}
-		return true;
+		return zip_validate_entry_path(name, &isDirectory);
 	}
 
 	bool extract_firmware_zip(const char* zipPath, const char* destination) {
@@ -325,7 +283,7 @@ namespace {
 				return false;
 			}
 			totalPathBytes += info.size_filename;
-			if (totalPathBytes > 2 * 1024 * 1024) {
+			if (totalPathBytes > 2 * 8 * 1024 * 1024) {
 				unzClose(archive);
 				return false;
 			}
@@ -369,7 +327,7 @@ namespace {
 			return false;
 		}
 		if (freeBytes < 0 || totalUncompressed > (ZPOS64_T)freeBytes ||
-			(ZPOS64_T)freeBytes - totalUncompressed < 2 * 1024 * 1024) {
+			(ZPOS64_T)freeBytes - totalUncompressed < 2 * 8 * 1024 * 1024) {
 			debug_log_write("FirmwareManager: espace SD insuffisant pour extraire l'archive (%llu octets requis).\n",
 				(unsigned long long)totalUncompressed);
 			unzClose(archive);
@@ -429,11 +387,11 @@ namespace {
 					break;
 				}
 				Sha256Context sourceHash;
-				sha256ContextCreate(&sourceHash);
+				sha256_hash_init(&sourceHash);
 				int readSize;
 				bool writeSuccess = true;
 				while ((readSize = unzReadCurrentFile(archive, buffer, sizeof(buffer))) > 0) {
-					sha256ContextUpdate(&sourceHash, buffer, (size_t)readSize);
+					sha256_hash_update(&sourceHash, buffer, (size_t)readSize);
 					processedUncompressed += (ZPOS64_T)readSize;
 					if (fwrite(buffer, 1, (size_t)readSize, output) != (size_t)readSize) {
 						writeSuccess = false;
@@ -444,11 +402,11 @@ namespace {
 						const unsigned int percent = (unsigned int)((processedUncompressed * 100ULL) / totalUncompressed);
 						if (percent >= lastExtractionPercent + 5 || processedUncompressed == totalUncompressed) {
 							lastExtractionPercent = percent;
-							printDisplay(language_vars["lng_firmware_extract_progress"].c_str(), percent);
+							printDisplay(language_vars["lng_archive_extraction_progress"].c_str(), percent);
 							printDisplay("\n");
 							if (percent >= lastExtractionSpeechPercent + 20 || processedUncompressed == totalUncompressed) {
 								char progressMessage[128];
-								snprintf(progressMessage, sizeof(progressMessage), language_vars["lng_firmware_extract_progress"].c_str(), percent);
+								snprintf(progressMessage, sizeof(progressMessage), language_vars["lng_archive_extraction_progress"].c_str(), percent);
 								ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_extraction"],
 									progressMessage, "");
 								lastExtractionSpeechPercent = percent;
@@ -461,12 +419,8 @@ namespace {
 				if (fclose(output) != 0) writeSuccess = false;
 				// unzCloseCurrentFile also checks the entry CRC.
 				if (unzCloseCurrentFile(archive) != UNZ_OK) writeSuccess = false;
-				unsigned char sourceHashBytes[32];
 				char expectedSha256[65] = "";
-				if (writeSuccess) {
-					sha256ContextGetHash(&sourceHash, sourceHashBytes);
-					sha256_to_hex(sourceHashBytes, expectedSha256);
-				}
+				if (writeSuccess) sha256_hash_final(&sourceHash, expectedSha256);
 				char actualSha256[65] = "";
 				if (!writeSuccess || !calculate_firmware_file_sha256(outputPath, actualSha256, false) ||
 					strcmp(expectedSha256, actualSha256) != 0) {
@@ -546,22 +500,28 @@ bool prepare_external_firmware(const FirmwareChoice& choice, std::string& firmwa
 	}
 	if (!choice.sha256.empty()) {
 		char actualSha256[65] = "";
+		struct stat zipStat = {};
+		const bool longSha256 = stat(FIRMWARE_DOWNLOAD_PATH, &zipStat) == 0 && zipStat.st_size >= 8 * 1024 * 1024;
 		debug_log_write("FirmwareManager: vérification SHA-256 de %s.\n", choice.name.c_str());
-		printDisplay(language_vars["lng_calculate_sha256_of_downloaded_file"].c_str());
-		printDisplay("\n");
-		ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_operation"],
-			language_vars["lng_calculate_sha256_of_downloaded_file"], "");
-		if (!calculate_firmware_file_sha256(FIRMWARE_DOWNLOAD_PATH, actualSha256, true) || strlen(actualSha256) != 64 ||
+		if (longSha256) {
+			printDisplay(language_vars["lng_calculate_sha256_of_downloaded_file"].c_str());
+			printDisplay("\n");
+			ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_operation"],
+				language_vars["lng_calculate_sha256_of_downloaded_file"], "");
+		}
+		if (!calculate_firmware_file_sha256(FIRMWARE_DOWNLOAD_PATH, actualSha256, longSha256) || strlen(actualSha256) != 64 ||
 			strcmp_ignore_case(choice.sha256.c_str(), actualSha256) != true) {
 			debug_log_write("FirmwareManager: SHA-256 incorrect pour %s (attendu=%s, obtenu=%s).\n",
 				choice.name.c_str(), choice.sha256.c_str(), actualSha256);
 			remove_firmware_download();
 			return false;
 		}
-		printDisplay(language_vars["lng_firmware_sha256_finished"].c_str());
-		printDisplay("\n");
-		ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_operation"],
-			language_vars["lng_firmware_sha256_finished"], "");
+		if (longSha256) {
+			printDisplay(language_vars["lng_firmware_sha256_finished"].c_str());
+			printDisplay("\n");
+			ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_operation"],
+				language_vars["lng_firmware_sha256_finished"], "");
+		}
 	}
 	// Create the dedicated root before touching the selected firmware folder.
 	if (!make_directories(FIRMWARE_ROOT_PATH)) {
