@@ -255,6 +255,8 @@ namespace {
 		bool windowCreated = false;
 		bool consoleReady = false;
 		bool selectionMode = false;
+		bool cancelOnB = false;
+		std::string selectionHelp;
 		size_t selectedItem = 0;
 		bool selectionConfirmed = false;
 		const char* stage = "start";
@@ -523,8 +525,10 @@ namespace {
 					break;
 				}
 				if (buttonsDown & HidNpadButton_B) {
-					selectedItem = 0;
-					selectionConfirmed = true;
+					if (!cancelOnB) {
+						selectedItem = 0;
+						selectionConfirmed = true;
+					}
 					break;
 				}
 				int directionX = 0;
@@ -574,7 +578,7 @@ namespace {
 		void announceSelection(bool includeWindowTitle = false) {
 			if (!ScreenReader::IsEnabled() || selectedItem >= wrappedLines.size()) return;
 			ScreenReader::SpeakContext(includeWindowTitle ? windowTitle : "", wrappedLines[selectedItem],
-				language_vars["lng_firmware_selector_help"],
+				selectionHelp.empty() ? language_vars["lng_firmware_selector_help"] : selectionHelp,
 				(int)selectedItem + 1, (int)tabs[0].lines.size(), includeWindowTitle);
 		}
 
@@ -735,7 +739,7 @@ namespace {
 					clipText(language_vars["lng_textwindow_help_tabs"], (size_t)columns).c_str());
 			}
 			printf("\x1b[%d;1H\x1b[33m%s\x1b[0m", rows,
-				clipText(selectionMode ? language_vars["lng_firmware_selector_help"] : language_vars["lng_textwindow_help_scroll"], (size_t)columns).c_str());
+				clipText(selectionMode ? (selectionHelp.empty() ? language_vars["lng_firmware_selector_help"] : selectionHelp) : language_vars["lng_textwindow_help_scroll"], (size_t)columns).c_str());
 			consoleUpdate(&textWindowConsole);
 		}
 
@@ -820,12 +824,14 @@ bool TextWindow::Show(const std::string& title, const std::string& windowTitle, 
 	return true;
 }
 
-int TextWindow::Select(const std::string& title, const std::string& windowTitle, const std::vector<std::string>& choices) {
+int TextWindow::Select(const std::string& title, const std::string& windowTitle, const std::vector<std::string>& choices, const std::string& selectionHelp, bool cancelOnB) {
 	if (choices.empty()) return -1;
 	TextWindowSession session;
 	session.title = title;
 	session.windowTitle = windowTitle;
 	session.selectionMode = true;
+	session.selectionHelp = selectionHelp;
+	session.cancelOnB = cancelOnB;
 	TextWindowTab tab;
 	tab.title = title;
 	tab.lines = choices;

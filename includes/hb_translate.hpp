@@ -62,6 +62,12 @@ extern translation_map language_vars;
 	{"lng_textwindow_help_tabs", (std::string) "L / ZL : onglet précédent. R / ZR : onglet suivant."}, \
 	{"lng_textwindow_help_scroll", (std::string) "Haut / bas ou sticks : défiler (maintenir pour accélérer). Gauche / droite : page précédente / suivante. A : lire la page. B : fermer."}, \
 	{"lng_firmware_selector_help", (std::string) "Haut / bas ou sticks : choisir. Gauche / droite : page précédente / suivante. A : valider. B : firmware du pack."}, \
+	{"lng_payload_selector_help", (std::string) "Haut / bas ou sticks : choisir. Gauche / droite : page précédente / suivante. A : lancer le payload. B : annuler."}, \
+	{"lng_payload_selector_title", (std::string) "Sélection du payload"}, \
+	{"lng_payload_selector_window_title", (std::string) "Choisir un payload"}, \
+	{"lng_payload_folder_missing", (std::string) "Le dossier bootloader/payloads est introuvable."}, \
+	{"lng_payload_folder_empty", (std::string) "Aucun payload .bin disponible dans bootloader/payloads."}, \
+	{"lng_payload_launch_error", (std::string) "Impossible de charger le payload sélectionné. Vérifiez sa taille et son intégrité."}, \
 	{"lng_firmware_use_pack", (std::string) "Installer le firmware fourni avec le pack"}, \
 	{"lng_firmware_selector_title", (std::string) "Sélection du firmware"}, \
 	{"lng_firmware_selector_window_title", (std::string) "Choisir un firmware"}, \
@@ -196,6 +202,7 @@ extern translation_map language_vars;
 	{"lng_update_app_menu", (std::string) "= Mise à jour de l'application"}, \
 	{"lng_update_pack_menu", (std::string) "= Mise à jour du pack"}, \
 	{"lng_update_firmware_menu", (std::string) "= Mise à jour du firmware"}, \
+	{"lng_payload_menu", (std::string) "= Lancer un payload"}, \
 	{"lng_update_hbmenu_menu", (std::string) "= Installation de l'icône du Homebrew Menu (recommandée si vous ne l'avez pas)"}, \
 	{"lng_set_90dns_menu", (std::string) "= Application de la protection DNS sur tous les réseaux Wifi déjà configurés"}, \
 	{"lng_protect_console_menu", (std::string) "= Application de configurations pour  protéger au mieux la console lancée sous Atmosphere (Atmosphere 0.18.1 minimum requis)"}, \

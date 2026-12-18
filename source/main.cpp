@@ -24,6 +24,7 @@
 #include "90dns_tester.hpp"
 #include "unzip.hpp"
 #include "reboot_to_payload.hpp"
+#include "PayloadManager.hpp"
 #include "firmwares_install/daybreak-cli.hpp"
 #include "firmwares_install/ams_su.h"
 #include "firmwares_install/FirmwareManager.hpp"
@@ -46,6 +47,7 @@ const u64 app_title_id = 0x0157ba2eaeab0000;
 
 // #define APP_VERSION			 "6.50.00"
 #define CURSOR_LIST_MAX		 9
+#define CURSOR_LIST_MAX_ERISTA	 10
 #define UP_APP		  0
 #define UP_CFW		  1
 #define UP_FW		  2
@@ -55,8 +57,9 @@ const u64 app_title_id = 0x0157ba2eaeab0000;
 #define UP_APP_INSTALL		  6
 #define UP_PARENTAL_RESET		  7
 #define UP_SYNC_TIME		  8
-#define UP_RESET		  9
-const char *OPTION_LIST[CURSOR_LIST_MAX+1];
+#define UP_RESET		 9
+#define UP_PAYLOAD		 10
+const char *OPTION_LIST[CURSOR_LIST_MAX_ERISTA+1];
 
 char pack_version[30];
 char last_pack_version[30];
@@ -75,6 +78,10 @@ u64 console_id = 0;
 SetSysSerialNumber console_serial;
 // bool sd_is_exfat;
 bool console_is_erista = false;
+
+static int get_menu_max_cursor() {
+	return console_is_erista ? CURSOR_LIST_MAX_ERISTA : CURSOR_LIST_MAX;
+}
 
 autoconfig_configuration autoconfig_config;
 
@@ -158,19 +165,20 @@ void refreshScreen(int cursor, bool announceSelection = true) {
 	printf(language_vars["lng_plus_menu"].c_str());
 	printf("\n\n");
 
-	for (int i = 0; i < CURSOR_LIST_MAX + 1; i++) {
+	const int menuMaxCursor = get_menu_max_cursor();
+	for (int i = 0; i <= menuMaxCursor; i++) {
 		if (cursor == i) {
 			if (i == 0) {
 				printf("\x1B[31m%s\x1B[37m\n\n", OPTION_LIST[i]);
-			} else if (i == CURSOR_LIST_MAX) {
+			} else if (i == menuMaxCursor) {
 				printf("\n\x1B[31m%s\x1B[37m", OPTION_LIST[i]);
 			} else {
 				printf("\n\x1B[31m%s\x1B[37m\n\n", OPTION_LIST[i]);
 			}
 			if (announceSelection)
-				ScreenReader::SpeakContext("", (std::string)OPTION_LIST[i], language_vars["lng_screenreader_main_menu_help"], cursor + 1, CURSOR_LIST_MAX + 1);
+				ScreenReader::SpeakContext("", (std::string)OPTION_LIST[i], language_vars["lng_screenreader_main_menu_help"], cursor + 1, menuMaxCursor + 1);
 		} else {
-			if (i == CURSOR_LIST_MAX) {
+			if (i == menuMaxCursor) {
 				printf("%s", OPTION_LIST[i]);
 			} else {
 				printf("%s\n", OPTION_LIST[i]);
@@ -266,16 +274,17 @@ static std::string format_screenreader_choices(const char* key, const char* firs
 }
 
 static void announce_main_menu_return(int cursor, bool interruptCurrent = false) {
-	if (cursor < 0 || cursor > CURSOR_LIST_MAX)
+	const int menuMaxCursor = get_menu_max_cursor();
+	if (cursor < 0 || cursor > menuMaxCursor)
 		return;
 	if (interruptCurrent) {
 		ScreenReader::SpeakContext(language_vars["lng_screenreader_context_main_menu"],
 			(std::string)OPTION_LIST[cursor], language_vars["lng_screenreader_main_menu_help"],
-			cursor + 1, CURSOR_LIST_MAX + 1);
+			cursor + 1, menuMaxCursor + 1);
 	} else {
 		ScreenReader::SpeakContextAfterCurrent(language_vars["lng_screenreader_context_main_menu"],
 			(std::string)OPTION_LIST[cursor], language_vars["lng_screenreader_main_menu_help"],
-			cursor + 1, CURSOR_LIST_MAX + 1);
+			cursor + 1, menuMaxCursor + 1);
 	}
 }
 
@@ -1634,6 +1643,7 @@ OPTION_LIST[0] = language_vars["lng_update_app_menu"].c_str();
 	OPTION_LIST[7] = language_vars["lng_reset_parental_control_menu"].c_str();
 	OPTION_LIST[8] = language_vars["lng_sync_time_menu"].c_str();
 	OPTION_LIST[9] = language_vars["lng_reset_menu"].c_str();
+	OPTION_LIST[10] = language_vars["lng_payload_menu"].c_str();
 }
 
 void set_emummc_values() {
@@ -2777,7 +2787,7 @@ int main(int argc, char **argv) {
 		// move cursor down...
 		if (kDown & HidNpadButton_StickLDown || kDown & HidNpadButton_StickRDown || kDown & HidNpadButton_Down) // Could be replaced by HidNpadButton_AnyDown
 		{
-			if (cursor == CURSOR_LIST_MAX) cursor = 0;
+			if (cursor == get_menu_max_cursor()) cursor = 0;
 			else cursor++;
 			logs_console_clear();
 			refreshScreen(cursor);
@@ -2788,7 +2798,7 @@ int main(int argc, char **argv) {
 		// move cursor up...
 		else if (kDown & HidNpadButton_StickLUp || kDown & HidNpadButton_StickRUp || kDown & HidNpadButton_Up) // Could be replaced by HidNpadButton_AnyUp
 		{
-			if (cursor == 0) cursor = CURSOR_LIST_MAX;
+			if (cursor == 0) cursor = get_menu_max_cursor();
 			else cursor--;
 			logs_console_clear();
 			refreshScreen(cursor);
@@ -3656,6 +3666,29 @@ int main(int argc, char **argv) {
 			}
 				select_console(&menu_console);
 				pack_update_found_install = false;
+				break;
+			}
+
+			case UP_PAYLOAD:
+			{
+				if (!console_is_erista) break;
+				std::string selectedPayloadPath;
+				const PayloadSelectionResult selection = select_payload(selectedPayloadPath);
+				if (selection == PayloadSelectionError || selection == PayloadSelectionEmpty) {
+					select_console(&logs_console);
+					const char* message = selection == PayloadSelectionError ? "lng_payload_folder_missing" : "lng_payload_folder_empty";
+					printDisplay(language_vars[message].c_str());
+					printDisplay("\n");
+					ScreenReader::SpeakContext(language_vars["lng_screenreader_context_operation"], language_vars[message], "", -1, -1, true);
+				} else if (selection == PayloadSelectionSelected) {
+					if (!rebootPayload(selectedPayloadPath.c_str())) {
+						select_console(&logs_console);
+						printDisplay(language_vars["lng_payload_launch_error"].c_str());
+						printDisplay("\n");
+						ScreenReader::SpeakContext(language_vars["lng_screenreader_context_operation"], language_vars["lng_payload_launch_error"], "", -1, -1, true);
+					}
+				}
+				select_console(&menu_console);
 				break;
 			}
 
