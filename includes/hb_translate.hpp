@@ -52,7 +52,7 @@ extern translation_map language_vars;
 	{"lng_title_beta", (std::string) "%s v%s - par %s - BETA MODE"}, \
 	{"lng_ls_menu", (std::string) "Appuyez sur (LS) pour afficher le changelog du pack (synchronisera l'heure de la console)"}, \
 	{"lng_rs_menu", (std::string) "Appuyez sur (RS) pour afficher les contrôles du homebrew"}, \
-	{"lng_move_menu", (std::string) "Appuyez sur haut ou bas sur les sticks ou la croix pour vous déplacer dans les menus"}, \
+	{"lng_move_menu", (std::string) "Haut / bas sur les sticks ou la croix : déplacer la sélection. Gauche / droite sur la croix ou les sticks : navigation par pages."}, \
 	{"lng_help_page_general", (std::string) "Aide générale"}, \
 	{"lng_help_page_screenreader", (std::string) "Aide de la revue d'écran"}, \
 	{"lng_textwindow_title", (std::string) "Aide"}, \
@@ -439,7 +439,7 @@ extern translation_map language_vars;
 	{"lng_dl_empty_error", (std::string) "Le serveur a retourne un fichier vide. Verifiez la ressource distante."}, \
 	{"lng_dl_memory_limit_error", (std::string) "Le fichier depasse la taille maximale autorisee pour le telechargement en memoire."}, \
 	{"lng_screenreader_nav_menus_help", (std::string) "Appuyer sur haut ou bas pour se déplacer, \"A\" pour valider et \"B\" pour annuler."}, \
-	{"lng_screenreader_main_menu_help", (std::string) "Appuyer sur haut ou bas pour se déplacer, \"A\" pour valider et \"B\" pour annuler. Appuyer sur plus (+) pour quitter le homebrew, sur RS pour afficher l'aide et sur moins (-) pour changer le mode de l'application."}, \
+	{"lng_screenreader_main_menu_help", (std::string) "Appuyer sur haut ou bas pour se déplacer, gauche ou droite sur la croix ou les sticks pour naviguer par pages, \"A\" pour valider et \"B\" pour annuler. Appuyer sur plus (+) pour quitter le homebrew, sur RS pour afficher l'aide et sur moins (-) pour changer le mode de l'application."}, \
 	{"lng_screenreader_normal_switch", (std::string) "Switch de l'application en mode normal."}, \
 	{"lng_screenreader_beta_switch", (std::string) "Switch de l'application en mode béta."}, \
 	{"lng_screenreader_app_close", (std::string) "Fermeture du homebrew."} \

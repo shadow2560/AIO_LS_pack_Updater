@@ -140,6 +140,7 @@ custom_font->tileWidth=;
 custom_font->tileHeight=;
 */
 
+/* Ancien rendu statique du menu principal, conservé pour référence :
 void refreshScreen(int cursor, bool announceSelection = true) {
 	select_console(&menu_console);
 	consoleClear();
@@ -186,6 +187,311 @@ void refreshScreen(int cursor, bool announceSelection = true) {
 		}
 	}
 	consoleUpdate(&menu_console);
+}
+*/
+
+struct MainMenuDisplayLine {
+	std::string text;
+	bool selected;
+};
+
+static int mainMenuViewportFirstRow = 0;
+static int mainMenuViewportHeight = 0;
+static int mainMenuScrollOffset = 0;
+static bool mainMenuTopScrollMarker = false;
+static bool mainMenuBottomScrollMarker = false;
+static std::vector<MainMenuDisplayLine> mainMenuRenderedRows;
+static std::vector<MainMenuDisplayLine> mainMenuLayoutLines;
+static std::vector<MainMenuDisplayLine> mainMenuVisibleRows;
+static std::vector<int> mainMenuOptionStartRows;
+static std::vector<int> mainMenuOptionEndRows;
+
+static size_t main_menu_utf8_sequence_length(const unsigned char* text) {
+	if ((text[0] & 0x80) == 0) return 1;
+	if ((text[0] & 0xE0) == 0xC0 && text[1] && (text[1] & 0xC0) == 0x80) return 2;
+	if ((text[0] & 0xF0) == 0xE0 && text[1] && text[2] &&
+		(text[1] & 0xC0) == 0x80 && (text[2] & 0xC0) == 0x80) return 3;
+	if ((text[0] & 0xF8) == 0xF0 && text[1] && text[2] && text[3] &&
+		(text[1] & 0xC0) == 0x80 && (text[2] & 0xC0) == 0x80 &&
+		(text[3] & 0xC0) == 0x80) return 4;
+	return 1;
+}
+
+static void append_main_menu_option_lines(std::vector<MainMenuDisplayLine>& rows,
+	const char* text, bool selected, int width) {
+	if (!text || width <= 0) return;
+
+	std::string line;
+	int cells = 0;
+	bool endedWithNewline = false;
+	const unsigned char* current = (const unsigned char*)text;
+	while (*current) {
+		if (*current == '\r') {
+			current++;
+			continue;
+		}
+		if (*current == '\n') {
+			rows.push_back({line, selected});
+			line.clear();
+			cells = 0;
+			endedWithNewline = true;
+			current++;
+			continue;
+		}
+
+		const size_t sequenceLength = main_menu_utf8_sequence_length(current);
+		if (cells >= width) {
+			rows.push_back({line, selected});
+			line.clear();
+			cells = 0;
+		}
+		line.append((const char*)current, sequenceLength);
+		current += sequenceLength;
+		cells++;
+		endedWithNewline = false;
+	}
+	if (!endedWithNewline || rows.empty())
+		rows.push_back({line, selected});
+}
+
+static void build_main_menu_layout(int cursor) {
+	const int menuMaxCursor = get_menu_max_cursor();
+	std::vector<MainMenuDisplayLine>& menuLines = mainMenuLayoutLines;
+	menuLines.clear();
+	mainMenuOptionStartRows.assign((size_t)menuMaxCursor + 1, 0);
+	mainMenuOptionEndRows.assign((size_t)menuMaxCursor + 1, 0);
+	const int width = menu_console.windowWidth;
+
+	for (int i = 0; i <= menuMaxCursor; i++) {
+		const bool selected = (i == cursor);
+		mainMenuOptionStartRows[(size_t)i] = (int)menuLines.size();
+		append_main_menu_option_lines(menuLines, OPTION_LIST[i], selected, width);
+		mainMenuOptionEndRows[(size_t)i] = (int)menuLines.size();
+	}
+}
+
+static int get_main_menu_content_rows(int scrollOffset, bool* showTopMarker = NULL,
+	bool* showBottomMarker = NULL) {
+	if (mainMenuViewportHeight <= 0)
+		return 0;
+	const bool showTop = scrollOffset > 0;
+	int availableRows = mainMenuViewportHeight - (showTop ? 1 : 0);
+	if (availableRows < 1)
+		availableRows = 1;
+	const bool showBottom = !mainMenuLayoutLines.empty() &&
+		(int)mainMenuLayoutLines.size() - scrollOffset > availableRows;
+	if (showBottom && availableRows > 1)
+		availableRows--;
+	if (showTopMarker)
+		*showTopMarker = showTop;
+	if (showBottomMarker)
+		*showBottomMarker = showBottom;
+	return availableRows;
+}
+
+static void align_main_menu_viewport(int cursor) {
+	if (mainMenuViewportHeight <= 0 || mainMenuOptionStartRows.empty())
+		return;
+
+	const int menuMaxCursor = get_menu_max_cursor();
+	int firstVisibleOption = 0;
+	while (firstVisibleOption < menuMaxCursor &&
+		mainMenuOptionEndRows[(size_t)firstVisibleOption] <= mainMenuScrollOffset)
+		firstVisibleOption++;
+	mainMenuScrollOffset = mainMenuOptionStartRows[(size_t)firstVisibleOption];
+
+	const int selectedStart = mainMenuOptionStartRows[(size_t)cursor];
+	const int selectedEnd = mainMenuOptionEndRows[(size_t)cursor];
+	if (selectedStart < mainMenuScrollOffset) {
+		mainMenuScrollOffset = selectedStart;
+	} else if (selectedEnd > mainMenuScrollOffset + get_main_menu_content_rows(mainMenuScrollOffset)) {
+		/* Move only as far as necessary, snapping to an option boundary. This
+		 * keeps the selected option complete while retaining preceding options. */
+		int alignedStart = selectedStart;
+		for (int i = cursor; i >= 0; i--) {
+			const int candidate = mainMenuOptionStartRows[(size_t)i];
+			if (selectedEnd - candidate > get_main_menu_content_rows(candidate))
+				break;
+			alignedStart = candidate;
+		}
+		mainMenuScrollOffset = alignedStart;
+	}
+}
+
+static void refresh_main_menu_options(int cursor, bool announceSelection = true, bool forceRedraw = false) {
+	select_console(&menu_console);
+
+	const int menuMaxCursor = get_menu_max_cursor();
+	if (cursor < 0) cursor = 0;
+	if (cursor > menuMaxCursor) cursor = menuMaxCursor;
+
+	const int viewportFirstRow = mainMenuViewportFirstRow;
+	build_main_menu_layout(cursor);
+	std::vector<MainMenuDisplayLine>& menuLines = mainMenuLayoutLines;
+	/* Keep the viewport aligned to complete option blocks. An option is never
+	 * allowed to start above or finish below the visible menu area. */
+	align_main_menu_viewport(cursor);
+	bool showTopMarker = false;
+	bool showBottomMarker = false;
+	const int contentRows = get_main_menu_content_rows(mainMenuScrollOffset,
+		&showTopMarker, &showBottomMarker);
+	if (contentRows <= 0)
+		return;
+
+	std::vector<MainMenuDisplayLine>& visibleRows = mainMenuVisibleRows;
+	visibleRows.clear();
+	visibleRows.resize((size_t)contentRows, {std::string(), false});
+	const int viewportEnd = mainMenuScrollOffset + contentRows;
+	for (int option = 0; option <= menuMaxCursor; option++) {
+		const int optionStart = mainMenuOptionStartRows[(size_t)option];
+		const int optionEnd = mainMenuOptionEndRows[(size_t)option];
+		if (optionStart < mainMenuScrollOffset || optionEnd > viewportEnd)
+			continue;
+		for (int line = optionStart; line < optionEnd; line++) {
+			const int visibleRow = line - mainMenuScrollOffset;
+			visibleRows[(size_t)visibleRow] = menuLines[(size_t)line];
+		}
+	}
+	const bool markerLayoutChanged = mainMenuTopScrollMarker != showTopMarker ||
+		mainMenuBottomScrollMarker != showBottomMarker;
+	bool screenChanged = forceRedraw || markerLayoutChanged ||
+		mainMenuRenderedRows.size() != visibleRows.size();
+	/* The header is left untouched; only changed rows in the menu viewport are drawn. */
+	for (int row = 0; row < contentRows; row++) {
+		const MainMenuDisplayLine& next = visibleRows[(size_t)row];
+		const bool rowChanged = forceRedraw || markerLayoutChanged || row >= (int)mainMenuRenderedRows.size() ||
+			next.text != mainMenuRenderedRows[(size_t)row].text ||
+			next.selected != mainMenuRenderedRows[(size_t)row].selected;
+		if (!rowChanged) continue;
+
+		printf("\x1B[%d;1H\x1B[2K", viewportFirstRow + (showTopMarker ? 1 : 0) + row);
+		if (!next.text.empty()) {
+			if (next.selected)
+				printf("\x1B[31m%s\x1B[37m", next.text.c_str());
+			else
+				printf("\x1B[37m%s", next.text.c_str());
+		}
+		screenChanged = true;
+	}
+
+	/* Scroll markers use dedicated rows and can never overwrite option text. */
+	if (showTopMarker) {
+		printf("\x1B[%d;%dH\x1B[2K\x1B[36m^\x1B[37m",
+			viewportFirstRow, menu_console.windowWidth > 1 ? (menu_console.windowWidth + 1) / 2 : 1);
+	}
+	if (showBottomMarker) {
+		printf("\x1B[%d;%dH\x1B[2K\x1B[36mv\x1B[37m",
+			viewportFirstRow + (showTopMarker ? 1 : 0) + contentRows,
+			menu_console.windowWidth > 1 ? (menu_console.windowWidth + 1) / 2 : 1);
+	}
+
+	if (screenChanged) {
+		printf("\x1B[37m");
+		consoleUpdate(&menu_console);
+	}
+	mainMenuRenderedRows.swap(visibleRows);
+	mainMenuTopScrollMarker = showTopMarker;
+	mainMenuBottomScrollMarker = showBottomMarker;
+
+	if (announceSelection) {
+		ScreenReader::SpeakContext("", (std::string)OPTION_LIST[cursor],
+			language_vars["lng_screenreader_main_menu_help"], cursor + 1, menuMaxCursor + 1);
+	}
+}
+
+/* Move between variable-height pages. Marker rows reduce the number of
+ * available option rows, and every option remains an indivisible block. */
+static int get_main_menu_page_target(int cursor, int direction) {
+	if (mainMenuViewportHeight <= 0 || direction == 0)
+		return cursor;
+
+	const int menuMaxCursor = get_menu_max_cursor();
+	if (cursor < 0 || cursor > menuMaxCursor)
+		return cursor;
+
+	build_main_menu_layout(cursor);
+	int target = -1;
+	if (direction > 0) {
+		const int pageBoundary = mainMenuScrollOffset + get_main_menu_content_rows(mainMenuScrollOffset);
+		for (int i = 0; i <= menuMaxCursor; i++) {
+			if (mainMenuOptionEndRows[(size_t)i] > pageBoundary) {
+				target = i;
+				break;
+			}
+		}
+	} else {
+		int pageOffset = 0;
+		int previousPageOffset = 0;
+		while (pageOffset < mainMenuScrollOffset) {
+			const int pageBoundary = pageOffset + get_main_menu_content_rows(pageOffset);
+			int nextOption = -1;
+			for (int i = 0; i <= menuMaxCursor; i++) {
+				if (mainMenuOptionEndRows[(size_t)i] > pageBoundary) {
+					nextOption = i;
+					break;
+				}
+			}
+			if (nextOption < 0)
+				break;
+			const int nextPageOffset = mainMenuOptionStartRows[(size_t)nextOption];
+			if (nextPageOffset == mainMenuScrollOffset) {
+				previousPageOffset = pageOffset;
+				break;
+			}
+			if (nextPageOffset > mainMenuScrollOffset)
+				break;
+			if (nextPageOffset <= pageOffset)
+				break;
+			previousPageOffset = pageOffset;
+			pageOffset = nextPageOffset;
+		}
+		for (int i = 0; i <= menuMaxCursor; i++) {
+			if (mainMenuOptionStartRows[(size_t)i] == previousPageOffset) {
+				target = i;
+				break;
+			}
+		}
+	}
+	if (target < 0 || target == cursor)
+		return cursor;
+
+	mainMenuScrollOffset = mainMenuOptionStartRows[(size_t)target];
+
+	return target;
+}
+
+void refreshScreen(int cursor, bool announceSelection = true) {
+	select_console(&menu_console);
+	consoleClear();
+	if (!beta_mode) {
+		printf("\x1B[36m");
+		printf(language_vars["lng_title"].c_str(), APP_TITLE, APP_VERSION, APP_AUTHOR);
+	} else {
+		printf("\x1B[31m");
+		printf(language_vars["lng_title_beta"].c_str(), APP_TITLE, APP_VERSION, APP_AUTHOR);
+	}
+	if (debug_enabled) {
+		printf(" - Debug");
+	}
+	printf("\x1B[37m\n\n");
+	if (!beta_mode) {
+		printf(language_vars["lng_minus_menu"].c_str());
+	} else {
+		printf(language_vars["lng_minus_menu_beta"].c_str());
+	}
+	printf("\n\n");
+	printf(language_vars["lng_rs_menu"].c_str());
+	printf("\n\n");
+	printf(language_vars["lng_plus_menu"].c_str());
+	printf("\n\n");
+
+	mainMenuViewportFirstRow = menu_console.cursorY;
+	mainMenuViewportHeight = menu_console.windowHeight - mainMenuViewportFirstRow + 1;
+	if (mainMenuViewportHeight < 0)
+		mainMenuViewportHeight = 0;
+	mainMenuScrollOffset = 0;
+	mainMenuRenderedRows.clear();
+	refresh_main_menu_options(cursor, announceSelection, true);
 }
 
 void printDisplay(const char *text, ...) {
@@ -1273,6 +1579,7 @@ bool konami_code_protected_ask_question(char *question_text, ...) {
 	return rc;
 }
 
+/* Ancienne implémentation de l’affichage des informations de la console, conservée pour référence :
 void display_infos(int cursor) {
 	fullscreen_menu();
 	debug_log_write("Affichage des informations.\n");
@@ -1364,6 +1671,92 @@ void display_infos(int cursor) {
 	consoleClear();
 	consoleUpdate(&menu_console);
 	set_consoles_default_size();
+}
+
+*/
+
+void display_infos(int cursor) {
+	(void)cursor;
+	debug_log_write("Affichage des informations dans TextWindow.\n");
+
+	char globalTitle[256];
+	if (!beta_mode)
+		snprintf(globalTitle, sizeof(globalTitle), language_vars["lng_title"].c_str(), APP_TITLE, APP_VERSION, APP_AUTHOR);
+	else
+		snprintf(globalTitle, sizeof(globalTitle), language_vars["lng_title_beta"].c_str(), APP_TITLE, APP_VERSION, APP_AUTHOR);
+	if (debug_enabled) {
+		const size_t length = strlen(globalTitle);
+		if (length + 8 < sizeof(globalTitle))
+			strcat(globalTitle, " - Debug");
+	}
+
+	std::vector<std::vector<std::string>> tabs(1);
+	std::vector<std::string>& lines = tabs[0];
+	char line[512];
+
+	lines.push_back(language_vars["lng_infos_begin"]);
+	lines.push_back("");
+	if (isApplet())
+		lines.push_back(language_vars["lng_infos_is_applet"]);
+	else
+		lines.push_back(language_vars["lng_infos_is_not_applet"]);
+
+	snprintf(line, sizeof(line), language_vars["lng_infos_pack_version"].c_str(), pack_version);
+	lines.push_back(line);
+	snprintf(line, sizeof(line), language_vars["lng_infos_last_pack_version"].c_str(), last_pack_version);
+	lines.push_back(line);
+	snprintf(line, sizeof(line), language_vars["lng_infos_console_id"].c_str(), console_id);
+	lines.push_back(line);
+
+	if ((console_serial.number[0] == 'x' && console_serial.number[1] == 'a' && console_serial.number[2] == 'w' && console_serial.number[3] == '0') ||
+		(console_serial.number[0] == 'X' && console_serial.number[1] == 'A' && console_serial.number[2] == 'W' && console_serial.number[3] == '0')) {
+		lines.push_back(language_vars["lng_infos_serial_incognito"]);
+	} else {
+		snprintf(line, sizeof(line), language_vars["lng_infos_serial"].c_str(), console_serial.number);
+		lines.push_back(line);
+	}
+
+	if (!is_emummc())
+		snprintf(line, sizeof(line), language_vars["lng_infos_sysnand"].c_str(), emummc_value);
+	else
+		snprintf(line, sizeof(line), language_vars["lng_infos_emunand"].c_str(), emummc_value, emummc_type);
+	lines.push_back(line);
+
+	snprintf(line, sizeof(line), language_vars["lng_infos_console_model"].c_str(), console_model);
+	lines.push_back(line);
+	snprintf(line, sizeof(line), language_vars["lng_infos_fusee_gelee_patch"].c_str(), fusee_gelee_patch);
+	lines.push_back(line);
+	snprintf(line, sizeof(line), language_vars["lng_infos_actual_firmware_version"].c_str(), firmware_version);
+	lines.push_back(line);
+	snprintf(line, sizeof(line), language_vars["lng_infos_actual_atmosphere_version"].c_str(), atmosphere_version);
+	lines.push_back(line);
+
+	const int dnsStatus = checkHostnames();
+	if (dnsStatus == 0)
+		lines.push_back(language_vars["lng_infos_90dns_status_ok"]);
+	else if (dnsStatus == 1)
+		lines.push_back(language_vars["lng_infos_90dns_status_no_conection"]);
+	else if (dnsStatus == 2)
+		lines.push_back(language_vars["lng_infos_90dns_status_not_protected"]);
+	else
+		lines.push_back(language_vars["lng_infos_90dns_status_error"]);
+
+	const int chargerType = GetChargerType();
+	const u32 batteryCharge = get_battery_charge();
+	if (chargerType == 0)
+		snprintf(line, sizeof(line), language_vars["lng_infos_official_charge"].c_str(), batteryCharge);
+	else if (chargerType == 1)
+		snprintf(line, sizeof(line), language_vars["lng_infos_usb_charge"].c_str(), batteryCharge);
+	else
+		snprintf(line, sizeof(line), language_vars["lng_infos_no_charge"].c_str(), batteryCharge);
+	lines.push_back(line);
+
+	if (hekate_autoboot == 0)
+		lines.push_back(language_vars["lng_infos_hekate_autoboot_enabled"]);
+	else
+		lines.push_back(language_vars["lng_infos_hekate_autoboot_disabled"]);
+
+	TextWindow::Show(globalTitle, language_vars["lng_screenreader_context_information"], tabs);
 }
 
 void record_infos() {
@@ -2790,7 +3183,7 @@ int main(int argc, char **argv) {
 			if (cursor == get_menu_max_cursor()) cursor = 0;
 			else cursor++;
 			logs_console_clear();
-			refreshScreen(cursor);
+			refresh_main_menu_options(cursor);
 			hekate_autoboot_enable_combot_disable = false;
 			hekate_autoboot_disable_combot_disable = false;
 		}
@@ -2801,7 +3194,23 @@ int main(int argc, char **argv) {
 			if (cursor == 0) cursor = get_menu_max_cursor();
 			else cursor--;
 			logs_console_clear();
-			refreshScreen(cursor);
+			refresh_main_menu_options(cursor);
+			hekate_autoboot_enable_combot_disable = false;
+			hekate_autoboot_disable_combot_disable = false;
+		}
+		// Move by one visible viewport while keeping the menu as one continuous list.
+		else if ((kDown & (HidNpadButton_Left | HidNpadButton_StickLLeft | HidNpadButton_StickRLeft)) ||
+			(kDown & (HidNpadButton_Right | HidNpadButton_StickLRight | HidNpadButton_StickRRight))) {
+			const bool pageLeft = (kDown & (HidNpadButton_Left | HidNpadButton_StickLLeft | HidNpadButton_StickRLeft)) != 0;
+			const bool pageRight = (kDown & (HidNpadButton_Right | HidNpadButton_StickLRight | HidNpadButton_StickRRight)) != 0;
+			if (pageLeft != pageRight) {
+				const int target = get_main_menu_page_target(cursor, pageRight ? 1 : -1);
+				if (target != cursor) {
+					cursor = target;
+					logs_console_clear();
+					refresh_main_menu_options(cursor);
+				}
+			}
 			hekate_autoboot_enable_combot_disable = false;
 			hekate_autoboot_disable_combot_disable = false;
 		}

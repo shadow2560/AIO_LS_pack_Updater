@@ -245,8 +245,10 @@ namespace {
 		s32 height = 0;
 		s32 columns = 0;
 		s32 rows = 0;
+		s32 baseContentRows = 0;
 		s32 contentRows = 0;
 		s32 contentFirstRow = 5;
+		s32 visibleContentFirstRow = 5;
 		size_t selectedTab = 0;
 		size_t scrollOffset = 0;
 		size_t readingLine = 0;
@@ -278,8 +280,10 @@ namespace {
 			columns = width / TEXT_CELL_WIDTH;
 			rows = height / TEXT_CELL_HEIGHT;
 			contentFirstRow = tabs.size() > 1 ? 8 : 6;
-			contentRows = rows - (tabs.size() > 1 ? 10 : 8);
-			if (contentRows <= 0)
+			baseContentRows = rows - (tabs.size() > 1 ? 10 : 8);
+			contentRows = baseContentRows;
+			visibleContentFirstRow = contentFirstRow;
+			if (baseContentRows <= 0)
 				return fail(MAKERESULT(Module_Libnx, LibnxError_BadInput), "console-grid-validation");
 
 			stage = "viSetContentVisibility(false)";
@@ -442,15 +446,14 @@ namespace {
 				bool pageChanged = false;
 				const bool screenReaderEnabled = ScreenReader::IsEnabled();
 				if (directionX < 0) {
-					const size_t next = scrollOffset > (size_t)contentRows ? scrollOffset - (size_t)contentRows : 0;
+					const size_t next = getPreviousPageOffset(scrollOffset);
 					changed = next != scrollOffset;
 					scrollOffset = next;
 					pageChanged = changed;
 					if (changed)
 						readingLine = scrollOffset;
 				} else if (directionX > 0) {
-					const size_t maximum = wrappedLines.size() > (size_t)contentRows ? wrappedLines.size() - (size_t)contentRows : 0;
-					const size_t next = std::min(maximum, scrollOffset + (size_t)contentRows);
+					const size_t next = getNextPageOffset(scrollOffset);
 					changed = next != scrollOffset;
 					scrollOffset = next;
 					pageChanged = changed;
@@ -473,12 +476,13 @@ namespace {
 					if (screenReaderEnabled) {
 						if (readingLine + 1 < wrappedLines.size()) {
 							readingLine++;
-							if (readingLine >= scrollOffset + (size_t)contentRows)
-								scrollOffset = readingLine - (size_t)contentRows + 1;
+							while (readingLine >= scrollOffset + (size_t)getContentRowsAtOffset(scrollOffset) &&
+								scrollOffset < readingLine)
+								scrollOffset++;
 							changed = true;
 						}
 					} else {
-						const size_t maximum = wrappedLines.size() > (size_t)contentRows ? wrappedLines.size() - (size_t)contentRows : 0;
+						const size_t maximum = getMaximumScrollOffset();
 						if (scrollOffset < maximum) {
 							scrollOffset++;
 							readingLine = scrollOffset;
@@ -555,9 +559,8 @@ namespace {
 				}
 				bool selectionChanged = false;
 				if (directionX) {
-					const size_t maximum = wrappedLines.size() > (size_t)contentRows ? wrappedLines.size() - (size_t)contentRows : 0;
-					const size_t next = directionX < 0 ? (scrollOffset > (size_t)contentRows ? scrollOffset - (size_t)contentRows : 0) :
-						std::min(maximum, scrollOffset + (size_t)contentRows);
+					const size_t next = directionX < 0 ? getPreviousPageOffset(scrollOffset) :
+						getNextPageOffset(scrollOffset);
 					if (next != scrollOffset) { scrollOffset = next; selectedItem = scrollOffset; selectionChanged = true; }
 				} else if (directionY < 0 && selectedItem > 0) {
 					selectedItem--; selectionChanged = true;
@@ -566,7 +569,11 @@ namespace {
 				}
 				if (selectionChanged) {
 					if (selectedItem < scrollOffset) scrollOffset = selectedItem;
-					else if (selectedItem >= scrollOffset + (size_t)contentRows) scrollOffset = selectedItem - (size_t)contentRows + 1;
+					else {
+						while (selectedItem >= scrollOffset + (size_t)getContentRowsAtOffset(scrollOffset) &&
+							scrollOffset < selectedItem)
+							scrollOffset++;
+					}
 					render();
 					announceSelection();
 				}
@@ -676,8 +683,52 @@ namespace {
 				wrappedLines.push_back(language_vars["lng_textwindow_empty"]);
 				wrappedHeadingLevels.push_back(0);
 			}
-			const size_t maximum = wrappedLines.size() > (size_t)contentRows ? wrappedLines.size() - contentRows : 0;
-			scrollOffset = std::min(scrollOffset, maximum);
+			scrollOffset = std::min(scrollOffset, getMaximumScrollOffset());
+			updateViewport();
+		}
+
+		size_t getMaximumScrollOffset() const {
+			const size_t minimumLastPageRows = baseContentRows > 1 ? (size_t)baseContentRows - 1 : 1;
+			return wrappedLines.size() > (size_t)baseContentRows ?
+				wrappedLines.size() - minimumLastPageRows : 0;
+		}
+
+		s32 getContentRowsAtOffset(size_t offset) const {
+			const bool hasPrevious = offset > 0;
+			s32 availableRows = baseContentRows - (hasPrevious ? 1 : 0);
+			if (availableRows < 1)
+				availableRows = 1;
+			const bool hasNext = wrappedLines.size() > offset + (size_t)availableRows;
+			if (hasNext && availableRows > 1)
+				availableRows--;
+			return availableRows;
+		}
+
+		void updateViewport() {
+			contentRows = getContentRowsAtOffset(scrollOffset);
+			visibleContentFirstRow = contentFirstRow + (scrollOffset > 0 ? 1 : 0);
+		}
+
+		size_t getPreviousPageOffset(size_t currentOffset) const {
+			if (currentOffset == 0)
+				return 0;
+			size_t pageOffset = 0;
+			size_t previousPageOffset = 0;
+			while (pageOffset < currentOffset) {
+				const size_t nextPageOffset = pageOffset + (size_t)getContentRowsAtOffset(pageOffset);
+				if (nextPageOffset == currentOffset)
+					return pageOffset;
+				if (nextPageOffset > currentOffset || nextPageOffset <= pageOffset)
+					break;
+				previousPageOffset = pageOffset;
+				pageOffset = nextPageOffset;
+			}
+			return previousPageOffset;
+		}
+
+		size_t getNextPageOffset(size_t currentOffset) const {
+			const size_t nextPageOffset = currentOffset + (size_t)getContentRowsAtOffset(currentOffset);
+			return nextPageOffset < wrappedLines.size() ? nextPageOffset : currentOffset;
 		}
 
 		void renderTabBar() {
@@ -706,6 +757,7 @@ namespace {
 		}
 
 		void render() {
+			updateViewport();
 			select_console(&textWindowConsole);
 			consoleClear();
 			printf("\x1b[0m\x1b[1;1H\x1b[1;36m%s\x1b[0m", clipText(title, (size_t)columns).c_str());
@@ -716,8 +768,16 @@ namespace {
 			} else {
 				printf("\x1b[5;1H\x1b[90m%.*s\x1b[0m", columns, "------------------------------------------------------------------------------------------------------------------------");
 			}
+			const bool hasPreviousContent = scrollOffset > 0;
+			const bool hasNextContent = scrollOffset + (size_t)contentRows < wrappedLines.size();
+			/* Markers occupy dedicated rows inside the viewport, never the text
+			 * rows themselves. Normal page reads exclude them; virtual review may
+			 * still encounter the indicators. */
+			if (hasPreviousContent)
+				printf("\x1b[%d;%dH\x1b[2K\x1b[36m^\x1b[90m",
+					contentFirstRow, columns > 1 ? (columns + 1) / 2 : 1);
 			for (s32 row = 0; row < contentRows; row++) {
-				printf("\x1b[%d;1H\x1b[37m", contentFirstRow + row);
+				printf("\x1b[%d;1H\x1b[37m", visibleContentFirstRow + row);
 				const size_t lineIndex = scrollOffset + (size_t)row;
 				if (lineIndex < wrappedLines.size()) {
 					const unsigned char level = lineIndex < wrappedHeadingLevels.size() ? wrappedHeadingLevels[lineIndex] : 0;
@@ -727,6 +787,9 @@ namespace {
 					else printf("%s", wrappedLines[lineIndex].c_str());
 				}
 			}
+			if (hasNextContent)
+				printf("\x1b[%d;%dH\x1b[2K\x1b[36mv\x1b[90m",
+					visibleContentFirstRow + contentRows, columns > 1 ? (columns + 1) / 2 : 1);
 			printf("\x1b[%d;1H\x1b[90m%.*s\x1b[0m", rows - 2, columns,
 				"------------------------------------------------------------------------------------------------------------------------");
 			if (selectionMode) {
@@ -751,8 +814,8 @@ namespace {
 
 		void readVisiblePage() {
 			ScreenReader::ReadConsole(&textWindowConsole,
-				contentFirstRow - 1,
-				contentFirstRow + contentRows - 2,
+				visibleContentFirstRow - 1,
+				visibleContentFirstRow + contentRows - 2,
 				"", "", false, false);
 		}
 
